@@ -6,7 +6,9 @@ using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Yuri.Controls;
+using Yuri.Controls.Settings;
 using Yuri.Models;
+using Yuri.Models.Settings;
 using Yuri.Services;
 using Yuri.Storage;
 using Yuri.Styles;
@@ -37,9 +39,12 @@ public class MainWindow : Window
 
     private readonly IChatTransport _transport;
     private readonly ChatStore _store;
+    private readonly SettingsStore _settingsStore;
+    private AppSettings _settings;
     private readonly List<ChatSession> _chats = new();
     private ChatSession _activeChat = null!;
     private CancellationTokenSource? _cts;
+    private bool _updatingModelCombo;
 
     private ChatHistoryPanel _historyPanel = null!;
     private StackPanel _messages = null!;
@@ -48,20 +53,24 @@ public class MainWindow : Window
     private Button _stop = null!;
     private ScrollViewer _scroll = null!;
     private Button _historyToggle = null!;
+    private Button _settingsButton = null!;
+    private ComboBox _modelCombo = null!;
     private TextBlock _chatTitle = null!;
 
-    public MainWindow() : this(new EchoTransport(), new ChatStore())
+    public MainWindow() : this(null, new ChatStore(), null)
     {
     }
 
-    public MainWindow(IChatTransport transport) : this(transport, new ChatStore())
+    public MainWindow(IChatTransport transport) : this(transport, new ChatStore(), null)
     {
     }
 
-    public MainWindow(IChatTransport transport, ChatStore store)
+    public MainWindow(IChatTransport? transport, ChatStore store, SettingsStore? settingsStore = null)
     {
-        _transport = transport;
         _store = store;
+        _settingsStore = settingsStore ?? new SettingsStore();
+        _settings = _settingsStore.Load();
+        _transport = transport ?? new OpenAiChatTransport(() => _settings.Llm);
 
         LoadChats();
 
@@ -71,6 +80,7 @@ public class MainWindow : Window
         Closing += (_, _) => CancelCurrentRequest();
         Closed += (_, _) => _store.Dispose();
 
+        RefreshModelCombo();
         RefreshHistoryPanel();
         ShowChat(_activeChat);
     }
@@ -164,6 +174,10 @@ public class MainWindow : Window
         ToolTip.SetTip(_historyToggle, "Свернуть или развернуть панель истории");
         _historyToggle.Click += OnHistoryToggleClicked;
 
+        _settingsButton = new Button { Content = "⚙ Настройки" };
+        ToolTip.SetTip(_settingsButton, "Открыть настройки");
+        _settingsButton.Click += OnSettingsClicked;
+
         _chatTitle = new TextBlock
         {
             Foreground = AppTheme.Foreground,
@@ -172,18 +186,88 @@ public class MainWindow : Window
             TextTrimming = TextTrimming.CharacterEllipsis
         };
 
+        _modelCombo = new ComboBox
+        {
+            MinWidth = 180,
+            MaxWidth = 240,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        Avalonia.Automation.AutomationProperties.SetAutomationId(_modelCombo, "Main.ModelCombo");
+        ToolTip.SetTip(_modelCombo, "Активный профиль модели");
+        _modelCombo.SelectionChanged += OnModelSelectionChanged;
+
         var bar = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("Auto,*"),
+            ColumnDefinitions = new ColumnDefinitions("Auto,Auto,*,Auto"),
             ColumnSpacing = 8,
             Margin = new Thickness(12, 8)
         };
         Grid.SetColumn(_historyToggle, 0);
-        Grid.SetColumn(_chatTitle, 1);
+        Grid.SetColumn(_settingsButton, 1);
+        Grid.SetColumn(_chatTitle, 2);
+        Grid.SetColumn(_modelCombo, 3);
         bar.Children.Add(_historyToggle);
+        bar.Children.Add(_settingsButton);
         bar.Children.Add(_chatTitle);
+        bar.Children.Add(_modelCombo);
 
         return bar;
+    }
+
+    private void RefreshModelCombo()
+    {
+        _updatingModelCombo = true;
+        try
+        {
+            var profiles = _settings.Llm.Models;
+            _modelCombo.ItemsSource = profiles
+                .Select(profile => string.IsNullOrWhiteSpace(profile.DisplayName)
+                    ? profile.ModelId
+                    : profile.DisplayName)
+                .ToList();
+
+            var active = _settings.Llm.GetActiveProfile();
+            _modelCombo.SelectedIndex = active is null ? -1 : profiles.IndexOf(active);
+            _modelCombo.IsEnabled = profiles.Count > 0;
+        }
+        finally
+        {
+            _updatingModelCombo = false;
+        }
+    }
+
+    private void OnModelSelectionChanged(object? sender, SelectionChangedEventArgs e)
+    {
+        if (_updatingModelCombo) return;
+
+        var index = _modelCombo.SelectedIndex;
+        if (index < 0 || index >= _settings.Llm.Models.Count) return;
+
+        _settings.Llm.ActiveModelProfileId = _settings.Llm.Models[index].Id;
+        SaveSettingsQuietly();
+    }
+
+    private async void OnSettingsClicked(object? sender, RoutedEventArgs e)
+    {
+        var window = new SettingsWindow(_settings, _settingsStore);
+        var saved = await window.ShowDialog<bool>(this);
+        if (!saved) return;
+
+        _settings = window.Settings;
+        RefreshModelCombo();
+    }
+
+    private void SaveSettingsQuietly()
+    {
+        try
+        {
+            _settingsStore.Save(_settings);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Настройки не сохранились — не прерываем работу чата.
+        }
     }
 
     private ScrollViewer BuildMessagesView()
@@ -219,6 +303,7 @@ public class MainWindow : Window
             SelectionBrush = AppTheme.AccentBrush,
             SelectionForegroundBrush = AppTheme.AccentForeground
         };
+        Avalonia.Automation.AutomationProperties.SetAutomationId(_input, "Main.Input");
 
         _send = CreateSendButton();
         _stop = CreateStopButton();
@@ -290,10 +375,25 @@ public class MainWindow : Window
             try
             {
                 await StreamResponseAsync(chat, assistantMessage, bubble, cts.Token);
-            }
-            finally
-            {
                 _store.UpdateMessage(assistantMessage);
+            }
+            catch (OperationCanceledException)
+            {
+                if (string.IsNullOrEmpty(assistantMessage.Content))
+                    RemovePlaceholder(chat, assistantMessage, bubble);
+                else
+                    _store.UpdateMessage(assistantMessage);
+            }
+            catch (Exception ex)
+            {
+                if (string.IsNullOrEmpty(assistantMessage.Content))
+                    RemovePlaceholder(chat, assistantMessage, bubble);
+                else
+                    _store.UpdateMessage(assistantMessage);
+
+                AppendErrorBubble(ex is ChatTransportException
+                    ? ex.Message
+                    : $"Ошибка запроса: {ex.Message}");
             }
         }
         catch (OperationCanceledException)
@@ -321,14 +421,49 @@ public class MainWindow : Window
     private async Task StreamResponseAsync(
         ChatSession chat,
         Message assistantMessage,
-        SelectableTextBlock bubble,
+        Border bubble,
         CancellationToken ct)
     {
+        var textBlock = (SelectableTextBlock)bubble.Child!;
+
         await foreach (var chunk in _transport.SendAsync(chat.Messages, ct))
         {
             assistantMessage.Content += chunk;
-            bubble.Text = assistantMessage.Content;
+            textBlock.Text = assistantMessage.Content;
         }
+    }
+
+    private void RemovePlaceholder(ChatSession chat, Message message, Border bubble)
+    {
+        _messages.Children.Remove(bubble);
+        chat.Messages.Remove(message);
+        _store.DeleteMessage(message);
+    }
+
+    private void AppendErrorBubble(string text)
+    {
+        var textBlock = new SelectableTextBlock
+        {
+            Text = text,
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = AppTheme.ErrorBrush,
+            SelectionBrush = AppTheme.AccentBrush,
+            SelectionForegroundBrush = AppTheme.AccentForeground
+        };
+
+        var bubble = new Border
+        {
+            Child = textBlock,
+            Margin = new Thickness(BubbleMargin),
+            Padding = new Thickness(BubblePadding),
+            Background = AppTheme.ErrorBubbleBackground,
+            CornerRadius = new CornerRadius(BubbleCornerRadius),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            MaxWidth = BubbleMaxWidth
+        };
+
+        _messages.Children.Add(bubble);
+        _scroll.ScrollToEnd();
     }
 
     private void UpdateChatTitleFromMessage(ChatSession chat, string text)
@@ -483,7 +618,7 @@ public class MainWindow : Window
             block.ClearSelection();
     }
 
-    private SelectableTextBlock AppendBubble(Message message, bool scrollToEnd = true)
+    private Border AppendBubble(Message message, bool scrollToEnd = true)
     {
         var isUser = message.Role == MessageRole.User;
 
@@ -512,6 +647,6 @@ public class MainWindow : Window
         _messages.Children.Add(bubble);
         if (scrollToEnd)
             _scroll.ScrollToEnd();
-        return textBlock;
+        return bubble;
     }
 }

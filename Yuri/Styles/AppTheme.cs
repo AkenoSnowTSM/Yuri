@@ -21,6 +21,8 @@ public static class AppTheme
     public static readonly IBrush AccentHoverStrongBrush = CreateBrush("#FFD6E5");
     public static readonly IBrush AccentForeground = CreateBrush("#1F1F24");
     public static readonly IBrush SeparatorBrush = CreateBrush("#4C4C56");
+    public static readonly IBrush ErrorBrush = CreateBrush("#E57373");
+    public static readonly IBrush ErrorBubbleBackground = CreateBrush("#3A2A2E");
     public static readonly IBrush UserBubbleBackground = AccentBrush;
     public static readonly IBrush AssistantBubbleBackground = SurfaceElevated;
 
@@ -67,6 +69,63 @@ public static class AppTheme
         resources["ToolTipBackground"] = SurfaceElevated;
         resources["ToolTipBorderBrush"] = BorderBrush;
         resources["ToolTipForeground"] = Foreground;
+
+        resources["ComboBoxBackground"] = InputBackground;
+        resources["ComboBoxBackgroundPointerOver"] = InputBackground;
+        resources["ComboBoxBackgroundPressed"] = InputBackground;
+        resources["ComboBoxBackgroundDisabled"] = DisabledBackground;
+        resources["ComboBoxForeground"] = Foreground;
+        resources["ComboBoxForegroundPointerOver"] = Foreground;
+        resources["ComboBoxForegroundPressed"] = Foreground;
+        resources["ComboBoxForegroundDisabled"] = DisabledForeground;
+        resources["ComboBoxBorderBrush"] = BorderBrush;
+        resources["ComboBoxBorderBrushPointerOver"] = SecondaryForeground;
+        resources["ComboBoxBorderBrushPressed"] = AccentBrush;
+        resources["ComboBoxDropDownBackground"] = SurfaceElevated;
+        resources["ComboBoxDropDownBorderBrush"] = BorderBrush;
+        resources["ComboBoxDropDownForeground"] = Foreground;
+        resources["ComboBoxItemBackgroundPointerOver"] = AccentHoverBrush;
+        resources["ComboBoxItemBackgroundSelected"] = AccentBrush;
+        resources["ComboBoxItemBackgroundSelectedPointerOver"] = AccentHoverBrush;
+        resources["ComboBoxItemForeground"] = Foreground;
+        resources["ComboBoxItemForegroundPointerOver"] = AccentForeground;
+        resources["ComboBoxItemForegroundSelected"] = AccentForeground;
+        resources["ComboBoxDropDownGlyphForeground"] = SecondaryForeground;
+
+        resources["CheckBoxForegroundUnchecked"] = Foreground;
+        resources["CheckBoxForegroundUncheckedPointerOver"] = Foreground;
+        resources["CheckBoxForegroundChecked"] = Foreground;
+        resources["CheckBoxForegroundCheckedPointerOver"] = Foreground;
+        resources["CheckBoxCheckBackgroundFillUnchecked"] = InputBackground;
+        resources["CheckBoxCheckBackgroundFillUncheckedPointerOver"] = InputBackground;
+        resources["CheckBoxCheckBackgroundFillChecked"] = AccentBrush;
+        resources["CheckBoxCheckBackgroundFillCheckedPointerOver"] = AccentHoverBrush;
+        resources["CheckBoxCheckBackgroundStrokeUnchecked"] = BorderBrush;
+        resources["CheckBoxCheckBackgroundStrokeUncheckedPointerOver"] = AccentHoverBrush;
+        resources["CheckBoxCheckBackgroundStrokeChecked"] = AccentBrush;
+        resources["CheckBoxCheckBackgroundStrokeCheckedPointerOver"] = AccentHoverBrush;
+        resources["CheckBoxCheckGlyphForegroundChecked"] = AccentForeground;
+        resources["CheckBoxCheckGlyphForegroundCheckedPointerOver"] = AccentForeground;
+
+        resources["ListBoxBackground"] = SurfaceBackground;
+        resources["ListBoxForeground"] = Foreground;
+        resources["ListBoxItemBackgroundPointerOver"] = AccentHoverBrush;
+        resources["ListBoxItemBackgroundSelected"] = AccentBrush;
+        resources["ListBoxItemBackgroundSelectedPointerOver"] = AccentHoverBrush;
+        resources["ListBoxItemForeground"] = Foreground;
+        resources["ListBoxItemForegroundPointerOver"] = AccentForeground;
+        resources["ListBoxItemForegroundSelected"] = AccentForeground;
+
+        resources["SystemControlHighlightListLowBrush"] = AccentHoverBrush;
+        resources["SystemControlHighlightListMediumBrush"] = AccentHoverStrongBrush;
+        resources["SystemControlHighlightListAccentLowBrush"] = AccentBrush;
+        resources["SystemControlHighlightListAccentMediumBrush"] = AccentHoverBrush;
+        resources["SystemControlHighlightListAccentHighBrush"] = AccentHoverStrongBrush;
+        resources["SystemControlHighlightAltBaseHighBrush"] = AccentForeground;
+
+        resources["ButtonSpinnerBackground"] = InputBackground;
+        resources["ButtonSpinnerForeground"] = Foreground;
+        resources["ButtonSpinnerBorderBrush"] = BorderBrush;
     }
 
     private static void ApplyStyles(Application app)

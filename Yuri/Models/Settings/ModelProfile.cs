@@ -1,0 +1,38 @@
+using System;
+
+namespace Yuri.Models.Settings;
+
+public class ModelProfile
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public string DisplayName { get; set; } = "Новая модель";
+    public string ModelId { get; set; } = "";
+    public ProviderRouting Routing { get; set; } = new();
+    public int ContextLimit { get; set; } = 100000;
+    public int? MaxCompletionTokens { get; set; }
+    public double Temperature { get; set; } = 0.7;
+    public string? SystemPrompt { get; set; }
+
+    public ModelProfile Clone()
+    {
+        return new ModelProfile
+        {
+            Id = Id,
+            DisplayName = DisplayName,
+            ModelId = ModelId,
+            Routing = Routing.Clone(),
+            ContextLimit = ContextLimit,
+            MaxCompletionTokens = MaxCompletionTokens,
+            Temperature = Temperature,
+            SystemPrompt = SystemPrompt
+        };
+    }
+
+    public ModelProfile Duplicate()
+    {
+        var copy = Clone();
+        copy.Id = Guid.NewGuid();
+        copy.DisplayName = $"{DisplayName} (копия)";
+        return copy;
+    }
+}

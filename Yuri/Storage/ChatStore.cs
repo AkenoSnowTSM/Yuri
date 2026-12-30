@@ -9,13 +9,9 @@ namespace Yuri.Storage;
 
 public sealed class ChatStore : IDisposable
 {
-    public static string DataDirectory =>
-        Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-            "Yuri",
-            "YuriAI");
+    public static string DataDirectory => AppPaths.DataDirectory;
 
-    public static string DatabasePath => Path.Combine(DataDirectory, "yuriai.db");
+    public static string DatabasePath => AppPaths.DatabasePath;
 
     private readonly SqliteConnection _connection;
     private bool _disposed;
@@ -132,6 +128,16 @@ public sealed class ChatStore : IDisposable
         command.CommandText = "UPDATE messages SET content = $content WHERE id = $id;";
         command.Parameters.AddWithValue("$id", message.Id);
         command.Parameters.AddWithValue("$content", message.Content);
+        command.ExecuteNonQuery();
+    }
+
+    public void DeleteMessage(Message message)
+    {
+        if (_disposed || message.Id == 0) return;
+
+        using var command = _connection.CreateCommand();
+        command.CommandText = "DELETE FROM messages WHERE id = $id;";
+        command.Parameters.AddWithValue("$id", message.Id);
         command.ExecuteNonQuery();
     }
 
