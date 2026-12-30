@@ -1,0 +1,13 @@
+﻿using System;
+using System.Collections.Generic;
+using System.Text;
+
+namespace Yuri.Models;
+
+public enum MessageRole { User, Assistant, System }
+
+public class Message
+{
+    public MessageRole Role { get; init; }
+    public string Content { get; set; } = "";
+}
