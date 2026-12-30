@@ -14,6 +14,7 @@ public sealed class MarkdownView : UserControl
 {
     private static readonly TimeSpan RenderThrottle = TimeSpan.FromMilliseconds(70);
     private static readonly MarkdownPipeline Pipeline = new MarkdownPipelineBuilder()
+        .UsePipeTables()
         .UseEmphasisExtras()
         .UseAutoLinks()
         .Build();

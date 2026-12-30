@@ -1,13 +1,16 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text;
 using Avalonia;
 using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Controls.Documents;
+using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Markdig.Extensions.Tables;
 using Markdig.Syntax;
 using Markdig.Syntax.Inlines;
 using Yuri.Styles;
@@ -59,6 +62,7 @@ internal sealed class MarkdownRenderer
             CodeBlock => "code",
             QuoteBlock => "quote",
             ListBlock => "list",
+            Table => "table",
             ThematicBreakBlock => "hr",
             HtmlBlock => "html",
             LinkReferenceDefinitionGroup or BlankLineBlock => NoneKind,
@@ -134,6 +138,12 @@ internal sealed class MarkdownRenderer
                 RenderListInto(listPanel, listBlock);
                 update = b => RenderListInto(listPanel, (ListBlock)b);
                 return listPanel;
+            }
+            case Table table:
+            {
+                var tableControl = CreateTableControl(table, out var updateTable);
+                update = b => updateTable((Table)b);
+                return tableControl;
             }
             case ThematicBreakBlock:
             {
@@ -427,6 +437,169 @@ internal sealed class MarkdownRenderer
         return uri.Scheme == Uri.UriSchemeHttp
             || uri.Scheme == Uri.UriSchemeHttps
             || uri.Scheme == Uri.UriSchemeMailto;
+    }
+
+    private Control CreateTableControl(Table table, out Action<Table> update)
+    {
+        var grid = new Grid();
+        var scrollViewer = new ScrollViewer
+        {
+            Content = grid,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Top
+        };
+        AutomationProperties.SetAutomationId(scrollViewer, "Markdown.Table.Scroll");
+
+        var border = new Border
+        {
+            Background = AppTheme.InputBackground,
+            BorderBrush = AppTheme.BorderBrush,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(6),
+            ClipToBounds = true,
+            Child = scrollViewer
+        };
+        AutomationProperties.SetAutomationId(border, "Markdown.Table");
+
+        RenderTableInto(grid, table);
+        update = newTable => RenderTableInto(grid, newTable);
+        return border;
+    }
+
+    private void RenderTableInto(Grid grid, Table table)
+    {
+        grid.Children.Clear();
+        grid.ColumnDefinitions.Clear();
+        grid.RowDefinitions.Clear();
+
+        var rows = table.OfType<TableRow>().ToList();
+        if (rows.Count == 0) return;
+
+        var columnCount = table.ColumnDefinitions.Count;
+        foreach (var row in rows)
+        {
+            var columnsInRow = 0;
+            foreach (var cell in row.OfType<TableCell>())
+                columnsInRow += Math.Max(1, cell.ColumnSpan);
+            if (columnsInRow > columnCount)
+                columnCount = columnsInRow;
+        }
+
+        if (columnCount <= 0) return;
+
+        for (var column = 0; column < columnCount; column++)
+            grid.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Auto));
+        for (var row = 0; row < rows.Count; row++)
+            grid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+
+        for (var rowIndex = 0; rowIndex < rows.Count; rowIndex++)
+        {
+            var row = rows[rowIndex];
+            var columnIndex = 0;
+            foreach (var cell in row.OfType<TableCell>())
+            {
+                var span = Math.Max(1, cell.ColumnSpan);
+                if (columnIndex >= columnCount) break;
+                if (columnIndex + span > columnCount)
+                    span = columnCount - columnIndex;
+
+                var cellControl = CreateTableCellControl(
+                    cell,
+                    table,
+                    isHeader: row.IsHeader,
+                    rowIndex,
+                    rows.Count,
+                    columnIndex,
+                    span,
+                    columnCount);
+                Grid.SetRow(cellControl, rowIndex);
+                Grid.SetColumn(cellControl, columnIndex);
+                Grid.SetColumnSpan(cellControl, span);
+                grid.Children.Add(cellControl);
+                columnIndex += span;
+            }
+        }
+    }
+
+    private Control CreateTableCellControl(
+        TableCell cell,
+        Table table,
+        bool isHeader,
+        int rowIndex,
+        int rowCount,
+        int columnIndex,
+        int columnSpan,
+        int columnCount)
+    {
+        var weight = isHeader ? FontWeight.SemiBold : FontWeight.Normal;
+        var textBlock = new SelectableTextBlock
+        {
+            TextWrapping = TextWrapping.NoWrap,
+            Foreground = isHeader ? AppTheme.Foreground : _context.Foreground,
+            FontSize = _context.FontSize,
+            FontWeight = weight,
+            TextAlignment = GetColumnTextAlignment(table, columnIndex),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Center,
+            SelectionBrush = _context.SelectionBrush,
+            SelectionForegroundBrush = _context.SelectionForegroundBrush
+        };
+        SetTableCellContent(textBlock, cell, weight);
+
+        var isLastColumn = columnIndex + columnSpan >= columnCount;
+        var isLastRow = rowIndex == rowCount - 1;
+        var background = isHeader
+            ? AppTheme.SurfaceBackground
+            : rowIndex % 2 == 0
+                ? AppTheme.InputBackground
+                : AppTheme.CodeBlockBackground;
+        var cellBorder = new Border
+        {
+            Background = background,
+            BorderBrush = AppTheme.BorderBrush,
+            BorderThickness = new Thickness(0, 0, isLastColumn ? 0 : 1, isLastRow ? 0 : 1),
+            Padding = new Thickness(8, 5),
+            MinWidth = 40,
+            Child = textBlock
+        };
+        AutomationProperties.SetAutomationId(cellBorder, "Markdown.Table.Cell");
+        return cellBorder;
+    }
+
+    private static TextAlignment GetColumnTextAlignment(Table table, int columnIndex)
+    {
+        if (columnIndex < 0 || columnIndex >= table.ColumnDefinitions.Count)
+            return TextAlignment.Left;
+
+        return table.ColumnDefinitions[columnIndex].Alignment switch
+        {
+            TableColumnAlign.Center => TextAlignment.Center,
+            TableColumnAlign.Right => TextAlignment.Right,
+            _ => TextAlignment.Left
+        };
+    }
+
+    private void SetTableCellContent(SelectableTextBlock target, TableCell cell, FontWeight weight)
+    {
+        var paragraphs = cell.OfType<ParagraphBlock>().ToList();
+        if (paragraphs.Count == 1)
+        {
+            SetInlines(target, paragraphs[0].Inline, _context.FontSize, weight);
+            return;
+        }
+
+        if (paragraphs.Count > 1)
+        {
+            target.Text = string.Join(" ", paragraphs.Select(paragraph => GetPlainText(paragraph.Inline)));
+            AutomationProperties.SetName(target, target.Text);
+            return;
+        }
+
+        var leaf = cell.OfType<LeafBlock>().FirstOrDefault();
+        target.Text = leaf is null ? "" : GetLeafText(leaf);
+        AutomationProperties.SetName(target, target.Text);
     }
 
     private void RenderListInto(StackPanel panel, ListBlock list)
