@@ -7,6 +7,7 @@ using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
+using Avalonia.Threading;
 using Avalonia.VisualTree;
 using Yuri.Controls;
 using Yuri.Controls.Markdown;
@@ -66,7 +67,10 @@ public class MainWindow : Window
     private TextBlock _noticeText = null!;
     private Border _composerBorder = null!;
     private ImageOverlay _imageOverlay = null!;
+    private ContextUsageIndicator _contextUsage = null!;
+    private readonly List<MessageView> _messageViews = new();
     private readonly List<Attachment> _pendingAttachments = new();
+    private MessageView? _editingView;
     private bool _composerDragActive;
 
     public MainWindow() : this(null, new ChatStore(), null)
@@ -271,6 +275,7 @@ public class MainWindow : Window
 
         _settings.Llm.ActiveModelProfileId = _settings.Llm.Models[index].Id;
         SaveSettingsQuietly();
+        RefreshContextUsage();
     }
 
     private async void OnSettingsClicked(object? sender, RoutedEventArgs e)
@@ -281,6 +286,7 @@ public class MainWindow : Window
 
         _settings = window.Settings;
         RefreshModelCombo();
+        RefreshContextUsage();
     }
 
     private void SaveSettingsQuietly()
@@ -427,9 +433,15 @@ public class MainWindow : Window
             Orientation = Orientation.Vertical,
             Margin = new Thickness(ComposerMargin)
         };
+        _contextUsage = new ContextUsageIndicator
+        {
+            Margin = new Thickness(0, 6, 0, 0)
+        };
+
         composer.Children.Add(_noticeBar);
         composer.Children.Add(_attachmentPreview);
         composer.Children.Add(inputRow);
+        composer.Children.Add(_contextUsage);
 
         return composer;
     }
@@ -682,21 +694,41 @@ public class MainWindow : Window
         _pendingAttachments.Clear();
         RefreshAttachmentPreview();
         HideNotice();
+
+        UpdateChatTitleFromMessage(chat, text, attachments);
+
+        var userMessage = AddMessage(chat, MessageRole.User, text, attachments);
+        _store.AddMessage(chat, userMessage);
+        var userView = AppendBubble(userMessage);
+        RefreshContextUsage();
+
+        await RunAssistantGenerationAsync(
+            chat,
+            userMessage,
+            userView,
+            text,
+            attachments,
+            restoreUserMessageOnVisionError: true);
+    }
+
+    private async Task RunAssistantGenerationAsync(
+        ChatSession chat,
+        Message userMessage,
+        MessageView userView,
+        string userText,
+        IReadOnlyList<Attachment> userAttachments,
+        bool restoreUserMessageOnVisionError)
+    {
         var cts = new CancellationTokenSource();
         _cts = cts;
         SetStreaming(true);
 
         try
         {
-            UpdateChatTitleFromMessage(chat, text, attachments);
-
-            var userMessage = AddMessage(chat, MessageRole.User, text, attachments);
-            _store.AddMessage(chat, userMessage);
-            var userView = AppendBubble(userMessage);
-
             var assistantMessage = AddMessage(chat, MessageRole.Assistant, "");
             _store.AddMessage(chat, assistantMessage);
             var view = AppendBubble(assistantMessage);
+            RefreshContextUsage();
 
             try
             {
@@ -708,7 +740,7 @@ public class MainWindow : Window
             {
                 FinishReasoning(assistantMessage, view);
                 if (HasNoContent(assistantMessage))
-                    RemovePlaceholder(chat, assistantMessage, view.Bubble);
+                    RemovePlaceholder(chat, assistantMessage, view);
                 else
                     _store.UpdateMessage(assistantMessage);
             }
@@ -716,13 +748,14 @@ public class MainWindow : Window
             {
                 FinishReasoning(assistantMessage, view);
                 if (HasNoContent(assistantMessage))
-                    RemovePlaceholder(chat, assistantMessage, view.Bubble);
+                    RemovePlaceholder(chat, assistantMessage, view);
                 else
                     _store.UpdateMessage(assistantMessage);
 
                 if (ex is ChatTransportException { IsVisionUnsupported: true } visionEx)
                 {
-                    RestoreUserMessageAfterVisionError(chat, userMessage, userView, text, attachments);
+                    if (restoreUserMessageOnVisionError)
+                        RestoreUserMessageAfterVisionError(chat, userMessage, userView, userText, userAttachments);
                     ShowNotice(visionEx.Message);
                 }
                 else
@@ -745,6 +778,7 @@ public class MainWindow : Window
                 _cts = null;
                 SetStreaming(false);
             }
+            RefreshContextUsage();
         }
     }
 
@@ -753,9 +787,10 @@ public class MainWindow : Window
         Message userMessage,
         MessageView userView,
         string text,
-        List<Attachment> attachments)
+        IReadOnlyList<Attachment> attachments)
     {
         _messages.Children.Remove(userView.Bubble);
+        _messageViews.Remove(userView);
         chat.Messages.Remove(userMessage);
         _store.DeleteMessage(userMessage);
 
@@ -812,6 +847,7 @@ public class MainWindow : Window
                     view.Reasoning?.CompleteStreaming();
                     assistantMessage.Content += chunk.Content;
                     view.Markdown?.SetMarkdown(assistantMessage.Content);
+                    RefreshContextUsage();
                 }
             }
         }
@@ -836,9 +872,10 @@ public class MainWindow : Window
             message.ReasoningDurationMs = (long)Math.Round(duration.TotalMilliseconds);
     }
 
-    private void RemovePlaceholder(ChatSession chat, Message message, Border bubble)
+    private void RemovePlaceholder(ChatSession chat, Message message, MessageView view)
     {
-        _messages.Children.Remove(bubble);
+        _messages.Children.Remove(view.Bubble);
+        _messageViews.Remove(view);
         chat.Messages.Remove(message);
         _store.DeleteMessage(message);
     }
@@ -1011,22 +1048,39 @@ public class MainWindow : Window
 
     private void ShowChat(ChatSession chat)
     {
+        CancelActiveEdit();
         _messages.Children.Clear();
+        _messageViews.Clear();
 
         foreach (var message in chat.Messages)
             AppendBubble(message, scrollToEnd: false);
 
         _scroll.ScrollToEnd();
         _chatTitle.Text = chat.Title;
+        RefreshContextUsage();
+    }
+
+    private void RefreshContextUsage()
+    {
+        if (_contextUsage is null || _activeChat is null) return;
+        _contextUsage.Update(ContextUsageEstimator.Estimate(_activeChat, _settings.Llm.GetActiveProfile()));
     }
 
     private void OnWindowPointerPressed(object? sender, PointerPressedEventArgs e)
     {
-        if (e.Source is not SelectableTextBlock)
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+            return;
+
+        var source = e.Source as Visual;
+        var isTextBox = source is TextBox || source?.FindAncestorOfType<TextBox>() is not null;
+        var isSelectableText = source is SelectableTextBlock
+                               || source?.FindAncestorOfType<SelectableTextBlock>() is not null;
+
+        if (!isSelectableText)
             ClearSelection();
 
         // Если клик не по TextBox — снимаем фокус
-        if (e.Source is not TextBox)
+        if (!isTextBox)
             TopLevel.GetTopLevel(this)?.FocusManager?.Focus(null);
     }
 
@@ -1055,14 +1109,7 @@ public class MainWindow : Window
 
             if (!string.IsNullOrEmpty(message.Content))
             {
-                textBlock = new SelectableTextBlock
-                {
-                    Text = message.Content,
-                    TextWrapping = TextWrapping.Wrap,
-                    Foreground = AppTheme.AccentForeground,
-                    SelectionBrush = AppTheme.AccentForeground,
-                    SelectionForegroundBrush = AppTheme.AccentHoverBrush
-                };
+                textBlock = CreateUserTextBlock(message.Content);
                 content.Children.Add(textBlock);
             }
         }
@@ -1103,10 +1150,349 @@ public class MainWindow : Window
             MaxWidth = BubbleMaxWidth
         };
 
+        var view = new MessageView(message, bubble, content, textBlock, markdown, reasoning);
+        bubble.ContextMenu = CreateMessageContextMenu(message, view);
         _messages.Children.Add(bubble);
+        _messageViews.Add(view);
         if (scrollToEnd)
             _scroll.ScrollToEnd();
-        return new MessageView(bubble, textBlock, markdown, reasoning);
+        return view;
+    }
+
+    private static SelectableTextBlock CreateUserTextBlock(string text)
+    {
+        return new SelectableTextBlock
+        {
+            Text = text,
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = AppTheme.AccentForeground,
+            SelectionBrush = AppTheme.AccentForeground,
+            SelectionForegroundBrush = AppTheme.AccentHoverBrush
+        };
+    }
+
+    private static void ApplyBubbleActionButtonStyle(Button button, bool isPrimary)
+    {
+        button.Resources["ButtonBackground"] = AppTheme.AccentForeground;
+        button.Resources["ButtonBackgroundPointerOver"] = AppTheme.SurfaceBackground;
+        button.Resources["ButtonBackgroundPressed"] = AppTheme.SurfaceElevated;
+        button.Resources["ButtonForeground"] = isPrimary ? AppTheme.AccentBrush : AppTheme.Foreground;
+        button.Resources["ButtonForegroundPointerOver"] = isPrimary
+            ? AppTheme.AccentHoverStrongBrush
+            : AppTheme.AccentHoverBrush;
+        button.Resources["ButtonForegroundPressed"] = isPrimary
+            ? AppTheme.AccentHoverBrush
+            : AppTheme.AccentBrush;
+        button.Resources["ButtonBorderBrush"] = isPrimary
+            ? AppTheme.AccentBrush
+            : AppTheme.BorderBrush;
+        button.Resources["ButtonBorderBrushPointerOver"] = AppTheme.AccentHoverBrush;
+        button.Resources["ButtonBorderBrushPressed"] = AppTheme.AccentBrush;
+    }
+
+    private ContextMenu CreateMessageContextMenu(Message message, MessageView view)
+    {
+        var menu = new ContextMenu
+        {
+            Background = AppTheme.SurfaceElevated,
+            BorderBrush = AppTheme.BorderBrush,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(4),
+            Foreground = AppTheme.Foreground
+        };
+
+        var items = new List<MenuItem>();
+        if (message.Role == MessageRole.User)
+        {
+            var editItem = new MenuItem { Header = "Редактировать" };
+            editItem.Click += (_, _) => BeginEditMessage(view);
+            items.Add(editItem);
+        }
+
+        var branchItem = new MenuItem { Header = "Создать ветку" };
+        branchItem.Click += (_, _) => CreateBranchFromMessage(message);
+        items.Add(branchItem);
+
+        var deleteItem = new MenuItem { Header = "Удалить" };
+        deleteItem.Click += (_, _) => DeleteMessageFromChat(message);
+        items.Add(deleteItem);
+
+        foreach (var item in items)
+            menu.Items.Add(item);
+
+        menu.Opening += (_, _) =>
+        {
+            var isAvailable = _cts is null && _editingView is null;
+            foreach (var item in items)
+                item.IsEnabled = isAvailable;
+        };
+
+        return menu;
+    }
+
+    private void BeginEditMessage(MessageView view)
+    {
+        if (_cts is not null) return;
+        if (view.Message.Role != MessageRole.User) return;
+        if (ReferenceEquals(_editingView, view)) return;
+
+        CancelActiveEdit();
+        if (!_messageViews.Contains(view)) return;
+
+        if (view.TextBlock is not null)
+        {
+            view.Content.Children.Remove(view.TextBlock);
+            view.TextBlock.IsVisible = false;
+        }
+
+        var editor = new TextBox
+        {
+            Text = view.Message.Content,
+            AcceptsReturn = true,
+            TextWrapping = TextWrapping.Wrap,
+            MinHeight = InputMinHeight,
+            MinWidth = 320,
+            Background = AppTheme.InputBackground,
+            Foreground = AppTheme.Foreground,
+            BorderBrush = AppTheme.BorderBrush,
+            BorderThickness = new Thickness(1),
+            CaretBrush = AppTheme.AccentBrush,
+            SelectionBrush = AppTheme.AccentBrush,
+            SelectionForegroundBrush = AppTheme.AccentForeground,
+            Margin = new Thickness(0, 0, 0, 6)
+        };
+        editor.KeyDown += (_, e) =>
+        {
+            if (e.Key != Key.Escape) return;
+            e.Handled = true;
+            CancelActiveEdit();
+        };
+
+        var saveButton = new Button
+        {
+            Content = "Сохранить",
+            FontSize = 12,
+            Padding = new Thickness(8, 4)
+        };
+        ApplyBubbleActionButtonStyle(saveButton, isPrimary: false);
+        saveButton.Click += (_, _) => SaveEdit(view);
+
+        var saveAndSendButton = new Button
+        {
+            Content = "Сохранить и отправить",
+            FontSize = 12,
+            Padding = new Thickness(8, 4)
+        };
+        ApplyBubbleActionButtonStyle(saveAndSendButton, isPrimary: true);
+        saveAndSendButton.Click += async (_, _) => await SaveEditAndSendAsync(view);
+
+        var cancelButton = new Button
+        {
+            Content = "Отмена",
+            FontSize = 12,
+            Padding = new Thickness(8, 4)
+        };
+        ApplyBubbleActionButtonStyle(cancelButton, isPrimary: false);
+        cancelButton.Click += (_, _) => CancelActiveEdit();
+
+        var buttons = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6
+        };
+        buttons.Children.Add(saveButton);
+        buttons.Children.Add(saveAndSendButton);
+        buttons.Children.Add(cancelButton);
+
+        var editorPanel = new StackPanel { Orientation = Orientation.Vertical };
+        editorPanel.Children.Add(editor);
+        editorPanel.Children.Add(buttons);
+
+        view.Editor = editor;
+        view.EditorPanel = editorPanel;
+        view.Content.Children.Add(editorPanel);
+        _editingView = view;
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (!ReferenceEquals(_editingView, view) || !ReferenceEquals(view.Editor, editor)) return;
+            editor.Focus();
+            editor.CaretIndex = editor.Text?.Length ?? 0;
+        }, DispatcherPriority.Input);
+    }
+
+    private void CancelActiveEdit()
+    {
+        var view = _editingView;
+        if (view is null) return;
+        FinishEdit(view, view.Message.Content);
+    }
+
+    private void FinishEdit(MessageView view, string displayText)
+    {
+        if (view.EditorPanel is not null)
+        {
+            view.Content.Children.Remove(view.EditorPanel);
+            view.EditorPanel = null;
+            view.Editor = null;
+        }
+
+        if (string.IsNullOrEmpty(displayText))
+        {
+            if (view.TextBlock is not null)
+            {
+                view.TextBlock.Text = "";
+                view.TextBlock.IsVisible = false;
+                view.Content.Children.Remove(view.TextBlock);
+            }
+        }
+        else if (view.TextBlock is null)
+        {
+            view.TextBlock = CreateUserTextBlock(displayText);
+            view.Content.Children.Add(view.TextBlock);
+        }
+        else
+        {
+            view.TextBlock.Text = displayText;
+            view.TextBlock.IsVisible = true;
+            if (!view.Content.Children.Contains(view.TextBlock))
+                view.Content.Children.Add(view.TextBlock);
+        }
+
+        if (ReferenceEquals(_editingView, view))
+            _editingView = null;
+    }
+
+    private bool TryGetEditedText(MessageView view, out string text)
+    {
+        text = view.Editor?.Text ?? "";
+        if (string.IsNullOrWhiteSpace(text) && view.Message.Attachments.Count == 0)
+        {
+            ShowNotice("Текст сообщения не может быть пустым.");
+            return false;
+        }
+
+        return true;
+    }
+
+    private void SaveEdit(MessageView view)
+    {
+        if (!ReferenceEquals(_editingView, view)) return;
+        if (!TryGetEditedText(view, out var text)) return;
+
+        view.Message.Content = text;
+        _store.UpdateMessage(view.Message);
+        FinishEdit(view, text);
+        HideNotice();
+        RefreshContextUsage();
+    }
+
+    private async Task SaveEditAndSendAsync(MessageView view)
+    {
+        if (_cts is not null || !ReferenceEquals(_editingView, view)) return;
+        if (!TryGetEditedText(view, out var text)) return;
+
+        var chat = _activeChat;
+        var index = chat.Messages.IndexOf(view.Message);
+        if (index < 0)
+        {
+            CancelActiveEdit();
+            return;
+        }
+
+        view.Message.Content = text;
+        _store.UpdateMessage(view.Message);
+        FinishEdit(view, text);
+        HideNotice();
+
+        var subsequent = chat.Messages.Skip(index + 1).ToList();
+        if (subsequent.Count > 0)
+        {
+            _store.DeleteMessages(subsequent.Select(message => message.Id));
+            foreach (var message in subsequent)
+            {
+                var messageView = _messageViews.FirstOrDefault(candidate => ReferenceEquals(candidate.Message, message));
+                if (messageView is null) continue;
+
+                _messages.Children.Remove(messageView.Bubble);
+                _messageViews.Remove(messageView);
+            }
+
+            chat.Messages.RemoveRange(index + 1, subsequent.Count);
+        }
+
+        RefreshContextUsage();
+
+        await RunAssistantGenerationAsync(
+            chat,
+            view.Message,
+            view,
+            text,
+            view.Message.Attachments.ToList(),
+            restoreUserMessageOnVisionError: false);
+    }
+
+    private void DeleteMessageFromChat(Message message)
+    {
+        if (_cts is not null) return;
+
+        CancelActiveEdit();
+        var chat = _activeChat;
+        var index = chat.Messages.IndexOf(message);
+        if (index < 0) return;
+
+        var view = _messageViews.FirstOrDefault(candidate => ReferenceEquals(candidate.Message, message));
+        if (view is not null)
+        {
+            _messages.Children.Remove(view.Bubble);
+            _messageViews.Remove(view);
+        }
+
+        chat.Messages.RemoveAt(index);
+        _store.DeleteMessage(message);
+        RefreshContextUsage();
+    }
+
+    private void CreateBranchFromMessage(Message message)
+    {
+        if (_cts is not null) return;
+
+        CancelActiveEdit();
+        var chat = _activeChat;
+        var index = chat.Messages.IndexOf(message);
+        if (index < 0) return;
+
+        ChatSession branch;
+        try
+        {
+            branch = _store.CreateBranch(chat, index + 1, BuildBranchTitle(chat.Title));
+        }
+        catch (Exception ex)
+        {
+            ShowNotice($"Не удалось создать ветку: {ex.Message}");
+            return;
+        }
+
+        _chats.Insert(0, branch);
+        _activeChat = branch;
+        ClearPendingAttachments();
+        HideNotice();
+        RefreshHistoryPanel();
+        ShowChat(branch);
+        _input.Focus();
+    }
+
+    private static string BuildBranchTitle(string sourceTitle)
+    {
+        var normalized = (sourceTitle ?? DefaultChatTitle).ReplaceLineEndings(" ").Trim();
+        if (normalized.Length == 0)
+            normalized = DefaultChatTitle;
+
+        var title = $"Ветка: {normalized}";
+        return title.Length <= MaxChatTitleLength
+            ? title
+            : $"{title[..MaxChatTitleLength]}…";
     }
 
     private void ShowImageOverlay(Attachment attachment)
@@ -1129,23 +1515,35 @@ public class MainWindow : Window
     private sealed class MessageView
     {
         public MessageView(
+            Message message,
             Border bubble,
+            StackPanel content,
             SelectableTextBlock? textBlock,
             MarkdownView? markdown,
             ReasoningPanel? reasoning)
         {
+            Message = message;
             Bubble = bubble;
+            Content = content;
             TextBlock = textBlock;
             Markdown = markdown;
             Reasoning = reasoning;
         }
 
+        public Message Message { get; }
+
         public Border Bubble { get; }
 
-        public SelectableTextBlock? TextBlock { get; }
+        public StackPanel Content { get; }
+
+        public SelectableTextBlock? TextBlock { get; set; }
 
         public MarkdownView? Markdown { get; }
 
         public ReasoningPanel? Reasoning { get; }
+
+        public TextBox? Editor { get; set; }
+
+        public StackPanel? EditorPanel { get; set; }
     }
 }

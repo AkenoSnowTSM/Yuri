@@ -77,6 +77,43 @@ public static class AppTheme
         resources["ToolTipBorderBrush"] = BorderBrush;
         resources["ToolTipForeground"] = Foreground;
 
+        resources["ContextMenuBackground"] = SurfaceElevated;
+        resources["ContextMenuBorderBrush"] = BorderBrush;
+        resources["ContextMenuBorderThickness"] = new Thickness(1);
+        resources["ContextMenuCornerRadius"] = new CornerRadius(10);
+        resources["ContextMenuPadding"] = new Thickness(4);
+        resources["MenuFlyoutPresenterBackground"] = SurfaceElevated;
+        resources["MenuFlyoutPresenterBorderBrush"] = BorderBrush;
+        resources["MenuFlyoutPresenterBorderThickness"] = new Thickness(1);
+        resources["MenuFlyoutPresenterCornerRadius"] = new CornerRadius(10);
+        resources["MenuFlyoutPresenterPadding"] = new Thickness(4);
+
+        resources["MenuItemBackground"] = Brushes.Transparent;
+        resources["MenuItemBackgroundPointerOver"] = AccentHoverBrush;
+        resources["MenuItemBackgroundPressed"] = AccentBrush;
+        resources["MenuItemBackgroundSelected"] = AccentHoverBrush;
+        resources["MenuItemBackgroundDisabled"] = DisabledBackground;
+        resources["MenuItemForeground"] = Foreground;
+        resources["MenuItemForegroundPointerOver"] = AccentForeground;
+        resources["MenuItemForegroundPressed"] = AccentForeground;
+        resources["MenuItemForegroundSelected"] = AccentForeground;
+        resources["MenuItemForegroundDisabled"] = DisabledForeground;
+        resources["MenuItemBorderBrush"] = Brushes.Transparent;
+        resources["MenuItemBorderBrushPointerOver"] = Brushes.Transparent;
+        resources["MenuItemBorderBrushPressed"] = Brushes.Transparent;
+        resources["MenuItemBorderBrushDisabled"] = Brushes.Transparent;
+        resources["MenuItemIconForeground"] = Foreground;
+        resources["MenuItemIconForegroundPointerOver"] = AccentForeground;
+        resources["MenuItemIconForegroundPressed"] = AccentForeground;
+        resources["MenuItemIconForegroundDisabled"] = DisabledForeground;
+        resources["MenuItemSubmenuIndicatorForeground"] = SecondaryForeground;
+        resources["MenuItemSubmenuIndicatorForegroundPointerOver"] = AccentForeground;
+        resources["MenuItemSubmenuIndicatorForegroundPressed"] = AccentForeground;
+        resources["MenuItemSubmenuIndicatorForegroundDisabled"] = DisabledForeground;
+        resources["MenuItemPadding"] = new Thickness(10, 6);
+        resources["MenuItemCornerRadius"] = new CornerRadius(6);
+        resources["MenuItemSeparatorFill"] = BorderBrush;
+
         resources["ComboBoxBackground"] = InputBackground;
         resources["ComboBoxBackgroundPointerOver"] = InputBackground;
         resources["ComboBoxBackgroundPressed"] = InputBackground;
@@ -153,6 +190,55 @@ public static class AppTheme
                 new Setter(Button.BackgroundProperty, AccentBrush),
                 new Setter(Button.ForegroundProperty, AccentForeground),
                 new Setter(Button.BorderBrushProperty, AccentBrush)
+            }
+        });
+
+        app.Styles.Add(new Style(x => x.OfType<MenuItem>())
+        {
+            Setters =
+            {
+                new Setter(MenuItem.BackgroundProperty, Brushes.Transparent),
+                new Setter(MenuItem.ForegroundProperty, Foreground),
+                new Setter(MenuItem.BorderBrushProperty, Brushes.Transparent),
+                new Setter(MenuItem.BorderThicknessProperty, new Thickness(0)),
+                new Setter(MenuItem.PaddingProperty, new Thickness(10, 6)),
+                new Setter(MenuItem.CornerRadiusProperty, new CornerRadius(6))
+            }
+        });
+
+        app.Styles.Add(new Style(x => x.OfType<MenuItem>().Class(":pointerover"))
+        {
+            Setters =
+            {
+                new Setter(MenuItem.BackgroundProperty, AccentHoverBrush),
+                new Setter(MenuItem.ForegroundProperty, AccentForeground)
+            }
+        });
+
+        app.Styles.Add(new Style(x => x.OfType<MenuItem>().Class(":pressed"))
+        {
+            Setters =
+            {
+                new Setter(MenuItem.BackgroundProperty, AccentBrush),
+                new Setter(MenuItem.ForegroundProperty, AccentForeground)
+            }
+        });
+
+        app.Styles.Add(new Style(x => x.OfType<MenuItem>().Class(":selected"))
+        {
+            Setters =
+            {
+                new Setter(MenuItem.BackgroundProperty, AccentHoverBrush),
+                new Setter(MenuItem.ForegroundProperty, AccentForeground)
+            }
+        });
+
+        app.Styles.Add(new Style(x => x.OfType<MenuItem>().Class(":disabled"))
+        {
+            Setters =
+            {
+                new Setter(MenuItem.BackgroundProperty, DisabledBackground),
+                new Setter(MenuItem.ForegroundProperty, DisabledForeground)
             }
         });
     }

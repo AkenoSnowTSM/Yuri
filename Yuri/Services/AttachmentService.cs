@@ -186,14 +186,14 @@ public static class AttachmentService
     {
         var length = message.Content.Length;
         foreach (var attachment in message.Attachments)
-        {
-            if (attachment.IsImage)
-                length += 4000;
-            else
-                length += attachment.Data.Length;
-        }
+            length += EstimateAttachmentLength(attachment);
 
         return length;
+    }
+
+    public static int EstimateAttachmentLength(Attachment attachment)
+    {
+        return attachment.IsImage ? 4000 : attachment.Data.Length;
     }
 
     public static bool IsVisionUnsupportedError(int statusCode, string body)

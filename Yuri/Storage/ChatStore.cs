@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using Microsoft.Data.Sqlite;
 using Yuri.Models;
 
@@ -113,7 +114,13 @@ public sealed class ChatStore : IDisposable
 
     public void SaveChat(ChatSession chat)
     {
+        SaveChat(chat, null);
+    }
+
+    private void SaveChat(ChatSession chat, SqliteTransaction? transaction)
+    {
         using var command = _connection.CreateCommand();
+        command.Transaction = transaction;
         command.CommandText = """
             INSERT INTO chats (id, title, is_pinned, created_at)
             VALUES ($id, $title, $is_pinned, $created_at)
@@ -140,11 +147,17 @@ public sealed class ChatStore : IDisposable
 
     public void AddMessage(ChatSession chat, Message message)
     {
+        InsertMessage(chat.Id, message, null);
+    }
+
+    private void InsertMessage(Guid chatId, Message message, SqliteTransaction? transaction)
+    {
         using var command = _connection.CreateCommand();
+        command.Transaction = transaction;
         command.CommandText =
             "INSERT INTO messages (chat_id, role, content, reasoning, reasoning_duration_ms) " +
             "VALUES ($chat_id, $role, $content, $reasoning, $reasoning_duration_ms) RETURNING id;";
-        command.Parameters.AddWithValue("$chat_id", chat.Id.ToString());
+        command.Parameters.AddWithValue("$chat_id", chatId.ToString());
         command.Parameters.AddWithValue("$role", message.Role.ToString());
         command.Parameters.AddWithValue("$content", message.Content);
         command.Parameters.AddWithValue("$reasoning", message.Reasoning);
@@ -152,12 +165,13 @@ public sealed class ChatStore : IDisposable
         message.Id = Convert.ToInt64(command.ExecuteScalar());
 
         foreach (var attachment in message.Attachments)
-            InsertAttachment(message.Id, attachment);
+            InsertAttachment(message.Id, attachment, transaction);
     }
 
-    private void InsertAttachment(long messageId, Attachment attachment)
+    private void InsertAttachment(long messageId, Attachment attachment, SqliteTransaction? transaction)
     {
         using var command = _connection.CreateCommand();
+        command.Transaction = transaction;
         command.CommandText =
             "INSERT INTO attachments (message_id, kind, file_name, mime_type, size, data) " +
             "VALUES ($message_id, $kind, $file_name, $mime_type, $size, $data) RETURNING id;";
@@ -188,11 +202,103 @@ public sealed class ChatStore : IDisposable
     public void DeleteMessage(Message message)
     {
         if (_disposed || message.Id == 0) return;
+        DeleteMessages(new[] { message.Id });
+    }
 
-        using var command = _connection.CreateCommand();
-        command.CommandText = "DELETE FROM messages WHERE id = $id;";
-        command.Parameters.AddWithValue("$id", message.Id);
-        command.ExecuteNonQuery();
+    public void DeleteMessages(IEnumerable<long> messageIds)
+    {
+        if (_disposed) return;
+
+        var ids = messageIds.Where(id => id > 0).Distinct().ToList();
+        if (ids.Count == 0) return;
+
+        using var transaction = _connection.BeginTransaction();
+        try
+        {
+            foreach (var id in ids)
+            {
+                using (var attachmentCommand = _connection.CreateCommand())
+                {
+                    attachmentCommand.Transaction = transaction;
+                    attachmentCommand.CommandText = "DELETE FROM attachments WHERE message_id = $id;";
+                    attachmentCommand.Parameters.AddWithValue("$id", id);
+                    attachmentCommand.ExecuteNonQuery();
+                }
+
+                using var messageCommand = _connection.CreateCommand();
+                messageCommand.Transaction = transaction;
+                messageCommand.CommandText = "DELETE FROM messages WHERE id = $id;";
+                messageCommand.Parameters.AddWithValue("$id", id);
+                messageCommand.ExecuteNonQuery();
+            }
+
+            transaction.Commit();
+        }
+        catch
+        {
+            transaction.Rollback();
+            throw;
+        }
+    }
+
+    public ChatSession CreateBranch(ChatSession sourceChat, int messageCount, string title)
+    {
+        if (_disposed) throw new ObjectDisposedException(nameof(ChatStore));
+
+        var count = Math.Clamp(messageCount, 0, sourceChat.Messages.Count);
+        var branch = new ChatSession
+        {
+            Id = Guid.NewGuid(),
+            Title = title,
+            IsPinned = false,
+            CreatedAt = DateTime.Now
+        };
+
+        using var transaction = _connection.BeginTransaction();
+        try
+        {
+            SaveChat(branch, transaction);
+            for (var i = 0; i < count; i++)
+            {
+                var copy = CloneMessage(sourceChat.Messages[i]);
+                InsertMessage(branch.Id, copy, transaction);
+                branch.Messages.Add(copy);
+            }
+
+            transaction.Commit();
+        }
+        catch
+        {
+            transaction.Rollback();
+            throw;
+        }
+
+        return branch;
+    }
+
+    private static Message CloneMessage(Message source)
+    {
+        var copy = new Message
+        {
+            Role = source.Role,
+            Content = source.Content,
+            Reasoning = source.Reasoning,
+            ReasoningDurationMs = source.ReasoningDurationMs
+        };
+
+        foreach (var attachment in source.Attachments)
+        {
+            copy.Attachments.Add(new Attachment
+            {
+                Kind = attachment.Kind,
+                FileName = attachment.FileName,
+                MimeType = attachment.MimeType,
+                Size = attachment.Size,
+                Data = (byte[])attachment.Data.Clone()
+            });
+        }
+
+        return copy;
     }
 
     public void Dispose()
