@@ -5,10 +5,10 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
-using Avalonia.Styling;
 using Yuri.Controls;
 using Yuri.Models;
 using Yuri.Services;
+using Yuri.Styles;
 
 namespace Yuri;
 
@@ -63,7 +63,6 @@ public class MainWindow : Window
         ConfigureWindow();
         Content = BuildUi();
         AddHandler(PointerPressedEvent, OnWindowPointerPressed, RoutingStrategies.Tunnel);
-        AddFocusStyle();
 
         RefreshHistoryPanel();
         ShowChat(_activeChat);
@@ -74,18 +73,7 @@ public class MainWindow : Window
         Title = WindowTitle;
         Width = WindowWidth;
         Height = WindowHeight;
-    }
-
-    private void AddFocusStyle()
-    {
-        Styles.Add(new Style(x => x.OfType<TextBox>().Class(":focus").Template().Name("PART_BorderElement"))
-        {
-            Setters =
-            {
-                new Setter(Border.BorderBrushProperty, Brushes.Gray),
-                new Setter(Border.BorderThicknessProperty, new Thickness(1))
-            }
-        });
+        Background = AppTheme.WindowBackground;
     }
 
     private Control BuildUi()
@@ -118,13 +106,26 @@ public class MainWindow : Window
 
     private Control BuildChatArea()
     {
-        var topBar = BuildTopBar();
+        var topBar = new Border
+        {
+            Background = AppTheme.SurfaceBackground,
+            BorderBrush = AppTheme.BorderBrush,
+            BorderThickness = new Thickness(0, 0, 0, 1),
+            Child = BuildTopBar()
+        };
         var messagesView = BuildMessagesView();
-        var composer = BuildComposer();
+        var composer = new Border
+        {
+            Background = AppTheme.SurfaceBackground,
+            BorderBrush = AppTheme.BorderBrush,
+            BorderThickness = new Thickness(0, 1, 0, 0),
+            Child = BuildComposer()
+        };
 
         var chatArea = new Grid
         {
-            RowDefinitions = new RowDefinitions("Auto,*,Auto")
+            RowDefinitions = new RowDefinitions("Auto,*,Auto"),
+            Background = AppTheme.WindowBackground
         };
         Grid.SetRow(topBar, 0);
         Grid.SetRow(messagesView, 1);
@@ -144,6 +145,7 @@ public class MainWindow : Window
 
         _chatTitle = new TextBlock
         {
+            Foreground = AppTheme.Foreground,
             VerticalAlignment = VerticalAlignment.Center,
             FontWeight = FontWeight.SemiBold,
             TextTrimming = TextTrimming.CharacterEllipsis
@@ -153,7 +155,7 @@ public class MainWindow : Window
         {
             ColumnDefinitions = new ColumnDefinitions("Auto,*"),
             ColumnSpacing = 8,
-            Margin = new Thickness(12, 8, 12, 0)
+            Margin = new Thickness(12, 8)
         };
         Grid.SetColumn(_historyToggle, 0);
         Grid.SetColumn(_chatTitle, 1);
@@ -188,8 +190,13 @@ public class MainWindow : Window
             PlaceholderText = InputPlaceholder,
             MinHeight = InputMinHeight,
             TextWrapping = TextWrapping.Wrap,
-            BorderBrush = Brushes.Gray,
-            BorderThickness = new Thickness(1)
+            Background = AppTheme.InputBackground,
+            Foreground = AppTheme.Foreground,
+            BorderBrush = AppTheme.BorderBrush,
+            BorderThickness = new Thickness(1),
+            CaretBrush = AppTheme.AccentBrush,
+            SelectionBrush = AppTheme.AccentBrush,
+            SelectionForegroundBrush = AppTheme.AccentForeground
         };
 
         _send = CreateSendButton();
@@ -214,6 +221,7 @@ public class MainWindow : Window
     private Button CreateSendButton()
     {
         var button = new Button { Content = SendButtonText };
+        button.Classes.Add("primary");
         button.Click += OnSendClicked;
         return button;
     }
@@ -442,10 +450,15 @@ public class MainWindow : Window
 
     private SelectableTextBlock AppendBubble(Message message, bool scrollToEnd = true)
     {
+        var isUser = message.Role == MessageRole.User;
+
         var textBlock = new SelectableTextBlock
         {
             Text = message.Content,
-            TextWrapping = TextWrapping.Wrap
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = isUser ? AppTheme.AccentForeground : AppTheme.Foreground,
+            SelectionBrush = isUser ? AppTheme.AccentForeground : AppTheme.AccentBrush,
+            SelectionForegroundBrush = isUser ? AppTheme.AccentHoverBrush : AppTheme.AccentForeground
         };
 
         var bubble = new Border
@@ -453,9 +466,9 @@ public class MainWindow : Window
             Child = textBlock,
             Margin = new Thickness(BubbleMargin),
             Padding = new Thickness(BubblePadding),
-            Background = message.Role == MessageRole.User
-                ? Brushes.SteelBlue
-                : Brushes.DimGray,
+            Background = isUser
+                ? AppTheme.UserBubbleBackground
+                : AppTheme.AssistantBubbleBackground,
             CornerRadius = new CornerRadius(BubbleCornerRadius),
             HorizontalAlignment = HorizontalAlignment.Left,
             MaxWidth = BubbleMaxWidth

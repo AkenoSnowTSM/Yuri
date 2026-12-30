@@ -8,6 +8,7 @@ using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Yuri.Models;
+using static Yuri.Styles.AppTheme;
 
 namespace Yuri.Controls;
 
@@ -15,16 +16,6 @@ public class ChatHistoryPanel : UserControl
 {
     public const double ExpandedWidth = 260;
     public const double CollapsedWidth = 44;
-
-    private static readonly IBrush PanelBackground = new SolidColorBrush(Color.Parse("#2B2B31"));
-    private static readonly IBrush PanelBorderBrush = new SolidColorBrush(Color.Parse("#4C4C56"));
-    private static readonly IBrush PanelForeground = new SolidColorBrush(Color.Parse("#F2F2F5"));
-    private static readonly IBrush SecondaryForeground = new SolidColorBrush(Color.Parse("#B8B8C2"));
-    private static readonly IBrush AccentBrush = new SolidColorBrush(Color.Parse("#E8A4C0"));
-    private static readonly IBrush AccentHoverBrush = new SolidColorBrush(Color.Parse("#F6C0D5"));
-    private static readonly IBrush AccentHoverStrongBrush = new SolidColorBrush(Color.Parse("#FFD6E5"));
-    private static readonly IBrush AccentForeground = new SolidColorBrush(Color.Parse("#1F1F24"));
-    private static readonly IBrush SeparatorBrush = new SolidColorBrush(Color.Parse("#4C4C56"));
 
     private readonly StackPanel _chatList = new() { Spacing = 4 };
     private readonly Border _root;
@@ -53,8 +44,8 @@ public class ChatHistoryPanel : UserControl
 
         _root = new Border
         {
-            Background = PanelBackground,
-            BorderBrush = PanelBorderBrush,
+            Background = SurfaceBackground,
+            BorderBrush = BorderBrush,
             BorderThickness = new Thickness(0, 0, 1, 0),
             Child = views
         };
@@ -110,7 +101,7 @@ public class ChatHistoryPanel : UserControl
         var title = new TextBlock
         {
             Text = "Чаты",
-            Foreground = PanelForeground,
+            Foreground = Foreground,
             FontWeight = FontWeight.SemiBold,
             VerticalAlignment = VerticalAlignment.Center
         };
@@ -160,7 +151,7 @@ public class ChatHistoryPanel : UserControl
         return new TextBlock
         {
             Text = "Ч\nа\nт\nы",
-            Foreground = PanelForeground,
+            Foreground = Foreground,
             FontWeight = FontWeight.SemiBold,
             TextAlignment = TextAlignment.Center,
             HorizontalAlignment = HorizontalAlignment.Center,
@@ -187,7 +178,7 @@ public class ChatHistoryPanel : UserControl
         var titleText = new TextBlock
         {
             Text = chat.Title,
-            Foreground = isActive ? AccentForeground : PanelForeground,
+            Foreground = isActive ? AccentForeground : Foreground,
             TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center
         };
@@ -253,7 +244,7 @@ public class ChatHistoryPanel : UserControl
         {
             item.Background = itemHovered ? AccentHoverBrush : baseBackground;
             var highlighted = itemHovered || isActive;
-            titleText.Foreground = highlighted ? AccentForeground : PanelForeground;
+            titleText.Foreground = highlighted ? AccentForeground : Foreground;
             pinText.Foreground = highlighted ? AccentForeground : pinNormalForeground;
             deleteText.Foreground = highlighted ? AccentForeground : deleteNormalForeground;
         }

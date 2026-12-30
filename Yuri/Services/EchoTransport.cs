@@ -12,7 +12,7 @@ public class EchoTransport : IChatTransport
         IReadOnlyList<Message> history,
         [EnumeratorCancellation] CancellationToken ct = default)
     {
-        var last = history.LastOrDefault()?.Content ?? "";
+        var last = history.LastOrDefault(message => message.Role == MessageRole.User)?.Content ?? "";
         var response = $"{last}";
 
         foreach (var chunk in Chunk(response, 3))
