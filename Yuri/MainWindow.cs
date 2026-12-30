@@ -10,6 +10,7 @@ using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using System.Diagnostics;
+using System.Text;
 using Yuri.Controls;
 using Yuri.Controls.Markdown;
 using Yuri.Controls.Settings;
@@ -43,6 +44,10 @@ public class MainWindow : Window
     private const string StopButtonText = "Стоп";
     private const string DefaultChatTitle = "Новый чат";
     private const int MaxChatTitleLength = 30;
+    private const string EmptyAgentFinalReminder =
+        "Инструменты уже выполнены, их результаты находятся выше в сообщениях с ролью tool. " +
+        "Дай пользователю итоговый ответ по результатам выполнения инструментов: кратко объясни, " +
+        "что сделано и что показали результаты. Не завершай ответ пустым сообщением.";
 
     private readonly IChatTransport _transport;
     private readonly ChatStore _store;
@@ -1586,14 +1591,16 @@ public class MainWindow : Window
                 {
                     view.Reasoning?.CompleteStreaming();
                     assistantMessage.Content += chunk.Content;
-                    view.Markdown?.SetMarkdown(assistantMessage.Content);
+                    var markdown = EnsureAssistantMarkdown(view);
+                    markdown.SetMarkdown(assistantMessage.Content);
                     RefreshContextUsage();
                 }
             }
         }
         finally
         {
-            view.Markdown?.Flush(assistantMessage.Content);
+            if (view.Markdown is not null)
+                view.Markdown.Flush(assistantMessage.Content);
         }
     }
 
@@ -1611,17 +1618,23 @@ public class MainWindow : Window
         CancellationToken ct)
     {
         const int MaxAgentSteps = 20;
+        const int MaxEmptyFinalRetries = 2;
         var executor = new AgentToolExecutor(_settings.Agent, chat);
         var skills = SkillService.GetEnabledSkills(chat, _settings.Agent);
         var systemPromptSuffix = AgentToolCatalog.BuildSystemPromptSuffix(skills);
         var tools = AgentToolCatalog.GetDefinitionsForAgent();
         var round = 0;
+        var emptyFinalRetries = 0;
+        string? systemReminder = null;
 
         while (true)
         {
             ct.ThrowIfCancellationRequested();
-            var request = new ChatRequest(chat.Messages, tools, systemPromptSuffix);
+            var request = new ChatRequest(chat.Messages, tools, systemPromptSuffix, systemReminder);
+            systemReminder = null;
             var pendingCalls = new List<ChatToolCall>();
+            var roundText = new StringBuilder();
+            MarkdownView? roundMarkdown = null;
             var contentBeforeRound = assistantMessage.Content.Length;
 
             await foreach (var chunk in _transport.SendAgentAsync(request, ct))
@@ -1640,8 +1653,17 @@ public class MainWindow : Window
                 if (!string.IsNullOrEmpty(chunk.Content))
                 {
                     view.Reasoning?.CompleteStreaming();
+                    if (assistantMessage.Content.Length == contentBeforeRound
+                        && assistantMessage.Content.Length > 0
+                        && !assistantMessage.Content.EndsWith('\n'))
+                    {
+                        assistantMessage.Content += "\n\n";
+                    }
+
                     assistantMessage.Content += chunk.Content;
-                    view.Markdown?.SetMarkdown(assistantMessage.Content);
+                    roundText.Append(chunk.Content);
+                    roundMarkdown ??= EnsureAssistantMarkdown(view);
+                    roundMarkdown.SetMarkdown(roundText.ToString());
                     RefreshContextUsage();
                 }
 
@@ -1649,19 +1671,43 @@ public class MainWindow : Window
                     pendingCalls.Add(chunk.ToolCall);
             }
 
-            view.Markdown?.Flush(assistantMessage.Content);
+            roundMarkdown?.Flush(roundText.ToString());
 
             if (pendingCalls.Count == 0)
-                break;
-
-            view.Reasoning?.CompleteStreaming();
-            if (assistantMessage.Content.Length > contentBeforeRound
-                && !assistantMessage.Content.EndsWith('\n'))
             {
-                assistantMessage.Content += "\n\n";
-                view.Markdown?.SetMarkdown(assistantMessage.Content);
+                var hasToolSteps = assistantMessage.ToolSteps.Count > 0;
+                if (hasToolSteps && string.IsNullOrWhiteSpace(roundText.ToString()))
+                {
+                    RollbackRoundContent(assistantMessage, view, roundMarkdown, contentBeforeRound);
+                    if (emptyFinalRetries < MaxEmptyFinalRetries)
+                    {
+                        emptyFinalRetries++;
+                        systemReminder = EmptyAgentFinalReminder;
+                        continue;
+                    }
+
+                    assistantMessage.FinalContent = "";
+                    ShowNotice("Модель не вернула итоговый ответ после выполнения инструментов.");
+                    break;
+                }
+
+                assistantMessage.FinalContent = roundText.ToString();
+                break;
             }
 
+            view.Reasoning?.CompleteStreaming();
+            var preamble = roundText.ToString();
+            if (string.IsNullOrWhiteSpace(preamble))
+            {
+                RollbackRoundContent(assistantMessage, view, roundMarkdown, contentBeforeRound);
+                preamble = "";
+            }
+            else
+            {
+                view.Markdown = null;
+            }
+
+            var isFirstCall = true;
             foreach (var call in pendingCalls)
             {
                 ct.ThrowIfCancellationRequested();
@@ -1672,11 +1718,21 @@ public class MainWindow : Window
                     return;
                 }
 
-                await ExecuteAgentToolCallAsync(chat, assistantMessage, view, executor, call, round, ct);
+                await ExecuteAgentToolCallAsync(
+                    chat,
+                    assistantMessage,
+                    view,
+                    executor,
+                    call,
+                    round,
+                    isFirstCall ? preamble : null,
+                    ct);
+                isFirstCall = false;
                 RefreshContextUsage();
                 _scroll.ScrollToEnd();
             }
 
+            view.Markdown = null;
             round++;
             if (assistantMessage.ToolSteps.Count >= MaxAgentSteps)
             {
@@ -1687,6 +1743,23 @@ public class MainWindow : Window
         }
     }
 
+    private void RollbackRoundContent(
+        Message assistantMessage,
+        MessageView view,
+        MarkdownView? roundMarkdown,
+        int contentBeforeRound)
+    {
+        if (assistantMessage.Content.Length > contentBeforeRound)
+            assistantMessage.Content = assistantMessage.Content[..contentBeforeRound];
+
+        if (roundMarkdown is not null && view.BlocksPanel is not null)
+        {
+            view.BlocksPanel.Children.Remove(roundMarkdown);
+            if (ReferenceEquals(view.Markdown, roundMarkdown))
+                view.Markdown = null;
+        }
+    }
+
     private async Task ExecuteAgentToolCallAsync(
         ChatSession chat,
         Message assistantMessage,
@@ -1694,31 +1767,29 @@ public class MainWindow : Window
         AgentToolExecutor executor,
         ChatToolCall call,
         int round,
+        string? contentBefore,
         CancellationToken ct)
     {
         var step = new AgentToolStep
         {
             Id = call.Id,
             Round = round,
+            ContentBefore = contentBefore,
             Name = call.Name,
             Arguments = call.Arguments,
             Status = AgentToolStatus.Running
         };
         assistantMessage.ToolSteps.Add(step);
 
-        if (view.StepsPanel is null)
+        if (view.BlocksPanel is null)
         {
-            view.StepsPanel = new StackPanel { Orientation = Orientation.Vertical };
-            var markdownIndex = view.Markdown is null
-                ? -1
-                : view.Content.Children.IndexOf(view.Markdown);
-            view.Content.Children.Insert(markdownIndex >= 0 ? markdownIndex : view.Content.Children.Count, view.StepsPanel);
+            view.BlocksPanel = new StackPanel { Orientation = Orientation.Vertical };
+            view.Content.Children.Add(view.BlocksPanel);
         }
-        view.StepsPanel.IsVisible = true;
 
         var panel = new ToolStepPanel(step);
         panel.SetRunning($"Подготавливает {call.Name}...");
-        view.StepsPanel.Children.Add(panel);
+        view.BlocksPanel.Children.Add(panel);
         _scroll.ScrollToEnd();
 
         var stopwatch = Stopwatch.StartNew();
@@ -1800,7 +1871,7 @@ public class MainWindow : Window
             if (string.IsNullOrWhiteSpace(step.Summary))
                 step.Summary = "Прервано";
 
-            var panel = view.StepsPanel?.Children
+            var panel = view.BlocksPanel?.Children
                 .OfType<ToolStepPanel>()
                 .FirstOrDefault(candidate => ReferenceEquals(candidate.Step, step));
             panel?.ApplyStep(step);
@@ -2057,7 +2128,7 @@ public class MainWindow : Window
         SelectableTextBlock? textBlock = null;
         MarkdownView? markdown = null;
         ReasoningPanel? reasoning = null;
-        StackPanel? stepsPanel = null;
+        StackPanel? blocksPanel = null;
         var content = new StackPanel
         {
             Orientation = Orientation.Vertical
@@ -2076,14 +2147,6 @@ public class MainWindow : Window
         }
         else
         {
-            markdown = new MarkdownView(
-                AppTheme.Foreground,
-                14,
-                AppTheme.AccentBrush,
-                AppTheme.AccentForeground);
-            Avalonia.Automation.AutomationProperties.SetAutomationId(markdown, "Message.Assistant");
-            markdown.SetMarkdown(message.Content, immediate: true);
-
             reasoning = new ReasoningPanel();
             if (!string.IsNullOrEmpty(message.Reasoning))
             {
@@ -2094,28 +2157,14 @@ public class MainWindow : Window
                         : null);
             }
 
-            stepsPanel = new StackPanel
+            blocksPanel = new StackPanel
             {
-                Orientation = Orientation.Vertical,
-                IsVisible = message.ToolSteps.Count > 0
+                Orientation = Orientation.Vertical
             };
-            foreach (var step in message.ToolSteps)
-            {
-                if (step.Status is AgentToolStatus.Pending or AgentToolStatus.Running)
-                {
-                    step.Status = AgentToolStatus.Cancelled;
-                    if (string.IsNullOrWhiteSpace(step.Result))
-                        step.Result = "Действие было прервано.";
-                }
-
-                var panel = new ToolStepPanel(step);
-                panel.ApplyStep(step);
-                stepsPanel.Children.Add(panel);
-            }
+            markdown = BuildAssistantBlocks(message, blocksPanel);
 
             content.Children.Add(reasoning);
-            content.Children.Add(stepsPanel);
-            content.Children.Add(markdown);
+            content.Children.Add(blocksPanel);
         }
 
         var bubble = new Border
@@ -2133,7 +2182,7 @@ public class MainWindow : Window
 
         var view = new MessageView(message, bubble, content, textBlock, markdown, reasoning)
         {
-            StepsPanel = stepsPanel
+            BlocksPanel = blocksPanel
         };
         bubble.ContextMenu = CreateMessageContextMenu(message, view);
         _messages.Children.Add(bubble);
@@ -2141,6 +2190,107 @@ public class MainWindow : Window
         if (scrollToEnd)
             _scroll.ScrollToEnd();
         return view;
+    }
+
+    private static MarkdownView CreateAssistantMarkdownView(string text, bool immediate)
+    {
+        var markdown = new MarkdownView(
+            AppTheme.Foreground,
+            14,
+            AppTheme.AccentBrush,
+            AppTheme.AccentForeground);
+        Avalonia.Automation.AutomationProperties.SetAutomationId(markdown, "Message.Assistant");
+        if (!string.IsNullOrEmpty(text) || immediate)
+            markdown.SetMarkdown(text, immediate: immediate);
+        return markdown;
+    }
+
+    private static MarkdownView EnsureAssistantMarkdown(MessageView view)
+    {
+        if (view.Markdown is not null)
+            return view.Markdown;
+
+        if (view.BlocksPanel is null)
+        {
+            view.BlocksPanel = new StackPanel { Orientation = Orientation.Vertical };
+            view.Content.Children.Add(view.BlocksPanel);
+        }
+
+        var markdown = CreateAssistantMarkdownView("", immediate: false);
+        view.BlocksPanel.Children.Add(markdown);
+        view.Markdown = markdown;
+        return markdown;
+    }
+
+    private static MarkdownView? BuildAssistantBlocks(Message message, StackPanel blocksPanel)
+    {
+        MarkdownView? lastMarkdown = null;
+
+        if (message.ToolSteps.Count == 0)
+        {
+            if (!string.IsNullOrEmpty(message.Content))
+            {
+                lastMarkdown = CreateAssistantMarkdownView(message.Content, immediate: true);
+                blocksPanel.Children.Add(lastMarkdown);
+            }
+
+            return lastMarkdown;
+        }
+
+        var isNewFormat = message.FinalContent is not null
+                          || message.ToolSteps.Any(step => step.ContentBefore is not null);
+        var addedText = false;
+
+        foreach (var group in message.ToolSteps.GroupBy(step => step.Round).OrderBy(group => group.Key))
+        {
+            var steps = group.ToList();
+            if (isNewFormat)
+            {
+                var preamble = steps.FirstOrDefault(step => step.ContentBefore is not null)?.ContentBefore;
+                if (!string.IsNullOrWhiteSpace(preamble))
+                {
+                    lastMarkdown = CreateAssistantMarkdownView(preamble, immediate: true);
+                    blocksPanel.Children.Add(lastMarkdown);
+                    addedText = true;
+                }
+            }
+
+            foreach (var step in steps)
+            {
+                if (step.Status is AgentToolStatus.Pending or AgentToolStatus.Running)
+                {
+                    step.Status = AgentToolStatus.Cancelled;
+                    if (string.IsNullOrWhiteSpace(step.Result))
+                        step.Result = "Действие было прервано.";
+                }
+
+                var panel = new ToolStepPanel(step);
+                panel.ApplyStep(step);
+                blocksPanel.Children.Add(panel);
+            }
+        }
+
+        if (isNewFormat)
+        {
+            if (!string.IsNullOrEmpty(message.FinalContent))
+            {
+                lastMarkdown = CreateAssistantMarkdownView(message.FinalContent, immediate: true);
+                blocksPanel.Children.Add(lastMarkdown);
+                addedText = true;
+            }
+            else if (!addedText && !string.IsNullOrEmpty(message.Content))
+            {
+                lastMarkdown = CreateAssistantMarkdownView(message.Content, immediate: true);
+                blocksPanel.Children.Add(lastMarkdown);
+            }
+        }
+        else if (!string.IsNullOrEmpty(message.Content))
+        {
+            lastMarkdown = CreateAssistantMarkdownView(message.Content, immediate: true);
+            blocksPanel.Children.Add(lastMarkdown);
+        }
+
+        return lastMarkdown;
     }
 
     private static SelectableTextBlock CreateUserTextBlock(string text)
@@ -2522,11 +2672,11 @@ public class MainWindow : Window
 
         public SelectableTextBlock? TextBlock { get; set; }
 
-        public MarkdownView? Markdown { get; }
+        public MarkdownView? Markdown { get; set; }
 
         public ReasoningPanel? Reasoning { get; }
 
-        public StackPanel? StepsPanel { get; set; }
+        public StackPanel? BlocksPanel { get; set; }
 
         public TextBox? Editor { get; set; }
 

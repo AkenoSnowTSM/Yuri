@@ -133,6 +133,7 @@ public sealed class ChatStore : IDisposable
                 Id = message.Id,
                 Role = message.Role.ToString(),
                 Content = message.Content,
+                FinalContent = message.FinalContent,
                 Reasoning = message.Reasoning,
                 ReasoningDurationMs = message.ReasoningDurationMs,
                 Attachments = new List<AttachmentFileDto>(),
@@ -322,6 +323,7 @@ public sealed class ChatStore : IDisposable
             {
                 Role = source.Role,
                 Content = source.Content,
+                FinalContent = source.FinalContent,
                 Reasoning = source.Reasoning,
                 ReasoningDurationMs = source.ReasoningDurationMs
             };
@@ -404,6 +406,7 @@ public sealed class ChatStore : IDisposable
                     Id = messageDto.Id,
                     Role = ParseRole(messageDto.Role),
                     Content = messageDto.Content ?? "",
+                    FinalContent = messageDto.FinalContent,
                     Reasoning = messageDto.Reasoning ?? "",
                     ReasoningDurationMs = messageDto.ReasoningDurationMs
                 };
@@ -764,6 +767,7 @@ internal sealed class MessageFileDto
     public long Id { get; set; }
     public string Role { get; set; } = "Assistant";
     public string Content { get; set; } = "";
+    public string? FinalContent { get; set; }
     public string Reasoning { get; set; } = "";
     public long? ReasoningDurationMs { get; set; }
     public List<AttachmentFileDto>? Attachments { get; set; } = new();

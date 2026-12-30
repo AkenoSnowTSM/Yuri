@@ -24,7 +24,8 @@ public sealed record ChatToolDefinition(string Name, string Description, string 
 public sealed record ChatRequest(
     IReadOnlyList<Message> History,
     IReadOnlyList<ChatToolDefinition>? Tools = null,
-    string? SystemPromptSuffix = null);
+    string? SystemPromptSuffix = null,
+    string? SystemReminder = null);
 
 public interface IChatTransport
 {

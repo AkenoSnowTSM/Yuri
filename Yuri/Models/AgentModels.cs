@@ -58,6 +58,7 @@ public class AgentToolStep
 {
     public string Id { get; set; } = "";
     public int Round { get; set; }
+    public string? ContentBefore { get; set; }
     public string Name { get; set; } = "";
     public string Arguments { get; set; } = "";
     public string Result { get; set; } = "";
@@ -75,6 +76,7 @@ public class AgentToolStep
         {
             Id = Id,
             Round = Round,
+            ContentBefore = ContentBefore,
             Name = Name,
             Arguments = Arguments,
             Result = Result,

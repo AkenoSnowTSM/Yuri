@@ -251,6 +251,15 @@ public sealed class OpenAiChatTransport : IChatTransport
             });
         }
 
+        if (!string.IsNullOrWhiteSpace(request.SystemReminder))
+        {
+            messages.Add(new JsonObject
+            {
+                ["role"] = "system",
+                ["content"] = request.SystemReminder
+            });
+        }
+
         var body = new JsonObject
         {
             ["model"] = CleanModelId(profile.ModelId),
@@ -302,14 +311,19 @@ public sealed class OpenAiChatTransport : IChatTransport
 
     private static void AppendAssistantToolSteps(JsonArray messages, Message message)
     {
+        var isNewFormat = message.FinalContent is not null
+                          || message.ToolSteps.Any(step => step.ContentBefore is not null);
         var rounds = message.ToolSteps
             .GroupBy(step => step.Round)
             .OrderBy(group => group.Key);
 
         foreach (var round in rounds)
         {
-            var toolCalls = new JsonArray();
             var steps = round.ToList();
+            var roundContent = isNewFormat
+                ? steps.FirstOrDefault(step => step.ContentBefore is not null)?.ContentBefore ?? ""
+                : "";
+            var toolCalls = new JsonArray();
             for (var i = 0; i < steps.Count; i++)
             {
                 var step = steps[i];
@@ -333,7 +347,7 @@ public sealed class OpenAiChatTransport : IChatTransport
             messages.Add(new JsonObject
             {
                 ["role"] = "assistant",
-                ["content"] = "",
+                ["content"] = roundContent,
                 ["tool_calls"] = toolCalls
             });
 
@@ -356,7 +370,18 @@ public sealed class OpenAiChatTransport : IChatTransport
             }
         }
 
-        if (!string.IsNullOrWhiteSpace(message.Content))
+        if (isNewFormat)
+        {
+            if (!string.IsNullOrWhiteSpace(message.FinalContent))
+            {
+                messages.Add(new JsonObject
+                {
+                    ["role"] = "assistant",
+                    ["content"] = message.FinalContent
+                });
+            }
+        }
+        else if (!string.IsNullOrWhiteSpace(message.Content))
         {
             messages.Add(new JsonObject
             {
