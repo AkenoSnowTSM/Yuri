@@ -2,20 +2,12 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 using Yuri.Models.Settings;
 
 namespace Yuri.Storage;
 
 public sealed class SettingsStore
 {
-    private static readonly JsonSerializerOptions SerializerOptions = new()
-    {
-        WriteIndented = true,
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
-    };
-
     private readonly string _path;
 
     public SettingsStore(string? settingsPath = null)
@@ -32,7 +24,7 @@ public sealed class SettingsStore
             if (File.Exists(_path))
             {
                 var json = File.ReadAllText(_path);
-                settings = JsonSerializer.Deserialize<AppSettings>(json, SerializerOptions);
+                settings = JsonSerializer.Deserialize<AppSettings>(json, JsonStorage.Options);
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
@@ -49,14 +41,8 @@ public sealed class SettingsStore
     {
         Normalize(settings);
 
-        var directory = Path.GetDirectoryName(_path);
-        if (!string.IsNullOrEmpty(directory))
-            Directory.CreateDirectory(directory);
-
-        var tempPath = $"{_path}.tmp";
-        var json = JsonSerializer.Serialize(settings, SerializerOptions);
-        File.WriteAllText(tempPath, json);
-        File.Move(tempPath, _path, overwrite: true);
+        var json = JsonSerializer.Serialize(settings, JsonStorage.Options);
+        AtomicFile.WriteAllText(_path, json);
     }
 
     public static void Normalize(AppSettings settings)

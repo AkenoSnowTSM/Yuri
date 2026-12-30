@@ -1409,7 +1409,6 @@ public class MainWindow : Window
         var subsequent = chat.Messages.Skip(index + 1).ToList();
         if (subsequent.Count > 0)
         {
-            _store.DeleteMessages(subsequent.Select(message => message.Id));
             foreach (var message in subsequent)
             {
                 var messageView = _messageViews.FirstOrDefault(candidate => ReferenceEquals(candidate.Message, message));
@@ -1420,6 +1419,7 @@ public class MainWindow : Window
             }
 
             chat.Messages.RemoveRange(index + 1, subsequent.Count);
+            _store.DeleteMessages(subsequent.Select(message => message.Id));
         }
 
         RefreshContextUsage();

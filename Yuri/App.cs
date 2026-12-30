@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Text;
 using Avalonia;
 using Avalonia.Themes.Fluent;
+using Yuri.Storage;
 using Yuri.Styles;
 
 namespace Yuri;
@@ -19,6 +20,7 @@ public class App : Application
     {
         if (ApplicationLifetime is Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime desktop)
         {
+            LegacyDataMigrator.MigrateIfNeeded();
             desktop.MainWindow = new MainWindow();
         }
         base.OnFrameworkInitializationCompleted();

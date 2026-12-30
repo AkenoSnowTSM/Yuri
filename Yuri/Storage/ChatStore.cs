@@ -1,202 +1,244 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.IO;
 using System.Linq;
-using Microsoft.Data.Sqlite;
+using System.Text;
+using System.Text.Json;
 using Yuri.Models;
 
 namespace Yuri.Storage;
 
 public sealed class ChatStore : IDisposable
 {
+    private const string ChatFileName = "chat.json";
+    private const string AttachmentsFolderName = "attachments";
+
     public static string DataDirectory => AppPaths.DataDirectory;
 
-    public static string DatabasePath => AppPaths.DatabasePath;
+    public static string ChatsDirectory => AppPaths.ChatsDirectory;
 
-    private readonly SqliteConnection _connection;
+    private readonly string _chatsDirectory;
+    private readonly Dictionary<Guid, ChatLocation> _locations = new();
+    private readonly Dictionary<Guid, ChatSession> _chatsById = new();
+    private readonly Dictionary<long, MessageEntry> _messagesById = new();
+    private readonly Dictionary<Attachment, string> _attachmentPaths = new(ReferenceEqualityComparer.Instance);
+    private readonly HashSet<Attachment> _persistedAttachments = new(ReferenceEqualityComparer.Instance);
+    private long _nextMessageId = 1;
+    private long _nextAttachmentId = 1;
     private bool _disposed;
 
-    public ChatStore(string? databasePath = null)
+    public ChatStore() : this(null, migrateLegacy: true)
     {
-        var path = databasePath ?? DatabasePath;
-        var directory = Path.GetDirectoryName(path);
-        if (!string.IsNullOrEmpty(directory))
-            Directory.CreateDirectory(directory);
+    }
 
-        _connection = new SqliteConnection(new SqliteConnectionStringBuilder
-        {
-            DataSource = path,
-            ForeignKeys = true
-        }.ToString());
-        _connection.Open();
-        EnsureSchema();
+    public ChatStore(string? chatsDirectory) : this(chatsDirectory, migrateLegacy: false)
+    {
+    }
+
+    internal ChatStore(string? chatsDirectory, bool migrateLegacy)
+    {
+        if (migrateLegacy)
+            LegacyDataMigrator.MigrateIfNeeded();
+
+        _chatsDirectory = chatsDirectory ?? AppPaths.ChatsDirectory;
+        Directory.CreateDirectory(_chatsDirectory);
     }
 
     public List<ChatSession> LoadChats()
     {
-        var chats = new Dictionary<Guid, ChatSession>();
-        var ordered = new List<ChatSession>();
+        ThrowIfDisposed();
+        ResetState();
 
-        using (var command = _connection.CreateCommand())
+        var candidates = new List<ChatFileCandidate>();
+
+        foreach (var directory in Directory.EnumerateDirectories(_chatsDirectory))
         {
-            command.CommandText =
-                "SELECT id, title, is_pinned, created_at FROM chats ORDER BY created_at DESC;";
-            using var reader = command.ExecuteReader();
-            while (reader.Read())
-            {
-                if (!Guid.TryParse(reader.GetString(0), out var id)) continue;
+            var chatFile = FindChatFileInDirectory(directory);
+            if (chatFile is null) continue;
 
-                var chat = new ChatSession
-                {
-                    Id = id,
-                    Title = reader.GetString(1),
-                    IsPinned = reader.GetInt64(2) != 0,
-                    CreatedAt = DateTime.Parse(
-                        reader.GetString(3),
-                        CultureInfo.InvariantCulture,
-                        DateTimeStyles.RoundtripKind)
-                };
-                chats[id] = chat;
-                ordered.Add(chat);
+            candidates.Add(new ChatFileCandidate(
+                chatFile,
+                IsFolderLayout: true,
+                File.GetLastWriteTimeUtc(chatFile)));
+        }
+
+        foreach (var file in Directory.EnumerateFiles(_chatsDirectory, "*.json", SearchOption.TopDirectoryOnly))
+        {
+            candidates.Add(new ChatFileCandidate(
+                file,
+                IsFolderLayout: false,
+                File.GetLastWriteTimeUtc(file)));
+        }
+
+        var selected = new Dictionary<Guid, LoadedChat>();
+        foreach (var candidate in candidates.OrderBy(candidate => candidate.LastWriteTimeUtc))
+        {
+            var loaded = TryLoadChat(candidate);
+            if (loaded is null) continue;
+
+            if (!selected.TryGetValue(loaded.Chat.Id, out var existing)
+                || candidate.LastWriteTimeUtc >= existing.LastWriteTimeUtc)
+            {
+                selected[loaded.Chat.Id] = loaded;
             }
         }
 
-        var messagesById = new Dictionary<long, Message>();
-        using (var command = _connection.CreateCommand())
-        {
-            command.CommandText =
-                "SELECT chat_id, id, role, content, reasoning, reasoning_duration_ms FROM messages ORDER BY id;";
-            using var reader = command.ExecuteReader();
-            while (reader.Read())
-            {
-                if (!Guid.TryParse(reader.GetString(0), out var chatId)) continue;
-                if (!chats.TryGetValue(chatId, out var chat)) continue;
+        var ordered = selected.Values
+            .OrderByDescending(loaded => loaded.Chat.CreatedAt)
+            .ThenBy(loaded => loaded.Chat.Title, StringComparer.CurrentCultureIgnoreCase)
+            .ToList();
 
-                var message = new Message
-                {
-                    Id = reader.GetInt64(1),
-                    Role = ParseRole(reader.GetString(2)),
-                    Content = reader.GetString(3),
-                    Reasoning = reader.IsDBNull(4) ? "" : reader.GetString(4),
-                    ReasoningDurationMs = reader.IsDBNull(5) ? null : reader.GetInt64(5)
-                };
-                chat.Messages.Add(message);
-                messagesById[message.Id] = message;
-            }
-        }
+        foreach (var loaded in ordered)
+            RegisterLoadedChat(loaded);
 
-        if (messagesById.Count > 0)
-        {
-            using var command = _connection.CreateCommand();
-            command.CommandText =
-                "SELECT id, message_id, kind, file_name, mime_type, size, data FROM attachments ORDER BY id;";
-            using var reader = command.ExecuteReader();
-            while (reader.Read())
-            {
-                var messageId = reader.GetInt64(1);
-                if (!messagesById.TryGetValue(messageId, out var message)) continue;
-
-                message.Attachments.Add(new Attachment
-                {
-                    Id = reader.GetInt64(0),
-                    Kind = (AttachmentKind)reader.GetInt32(2),
-                    FileName = reader.GetString(3),
-                    MimeType = reader.GetString(4),
-                    Size = reader.GetInt64(5),
-                    Data = (byte[])reader[6]
-                });
-            }
-        }
-
-        return ordered;
+        return ordered.Select(loaded => loaded.Chat).ToList();
     }
 
     public void SaveChat(ChatSession chat)
     {
-        SaveChat(chat, null);
-    }
+        ThrowIfDisposed();
 
-    private void SaveChat(ChatSession chat, SqliteTransaction? transaction)
-    {
-        using var command = _connection.CreateCommand();
-        command.Transaction = transaction;
-        command.CommandText = """
-            INSERT INTO chats (id, title, is_pinned, created_at)
-            VALUES ($id, $title, $is_pinned, $created_at)
-            ON CONFLICT(id) DO UPDATE SET
-                title = excluded.title,
-                is_pinned = excluded.is_pinned;
-            """;
-        command.Parameters.AddWithValue("$id", chat.Id.ToString());
-        command.Parameters.AddWithValue("$title", chat.Title);
-        command.Parameters.AddWithValue("$is_pinned", chat.IsPinned ? 1 : 0);
-        command.Parameters.AddWithValue(
-            "$created_at",
-            chat.CreatedAt.ToString("O", CultureInfo.InvariantCulture));
-        command.ExecuteNonQuery();
+        var location = GetOrCreateLocation(chat);
+        Directory.CreateDirectory(location.Directory);
+
+        var previousMessageIds = _messagesById
+            .Where(pair => pair.Value.ChatId == chat.Id)
+            .Select(pair => pair.Key)
+            .ToList();
+        foreach (var messageId in previousMessageIds)
+            _messagesById.Remove(messageId);
+
+        var dto = new ChatFileDto
+        {
+            Id = chat.Id,
+            Title = chat.Title,
+            IsPinned = chat.IsPinned,
+            CreatedAt = chat.CreatedAt,
+            Messages = new List<MessageFileDto>()
+        };
+
+        foreach (var message in chat.Messages)
+        {
+            EnsureMessageId(message);
+            _messagesById[message.Id] = new MessageEntry(chat.Id, message);
+
+            var messageDto = new MessageFileDto
+            {
+                Id = message.Id,
+                Role = message.Role.ToString(),
+                Content = message.Content,
+                Reasoning = message.Reasoning,
+                ReasoningDurationMs = message.ReasoningDurationMs,
+                Attachments = new List<AttachmentFileDto>()
+            };
+
+            foreach (var attachment in message.Attachments)
+            {
+                EnsureAttachmentId(attachment);
+                var relativePath = GetAttachmentRelativePath(chat, location, attachment);
+                var fullPath = ResolveSafePath(location.Directory, relativePath)
+                    ?? throw new InvalidOperationException("Некорректный путь вложения.");
+
+                if (attachment.Data.Length > 0 && !_persistedAttachments.Contains(attachment))
+                {
+                    AtomicFile.WriteAllBytes(fullPath, attachment.Data);
+                    _persistedAttachments.Add(attachment);
+                }
+
+                _attachmentPaths[attachment] = relativePath;
+                messageDto.Attachments.Add(new AttachmentFileDto
+                {
+                    Id = attachment.Id,
+                    Kind = attachment.Kind.ToString(),
+                    FileName = attachment.FileName,
+                    MimeType = attachment.MimeType,
+                    Size = attachment.Size > 0 ? attachment.Size : attachment.Data.LongLength,
+                    File = relativePath
+                });
+            }
+
+            dto.Messages.Add(messageDto);
+        }
+
+        var json = JsonSerializer.Serialize(dto, JsonStorage.Options);
+        AtomicFile.WriteAllText(location.FilePath, json);
+
+        _locations[chat.Id] = location;
+        _chatsById[chat.Id] = chat;
     }
 
     public void DeleteChat(Guid chatId)
     {
-        using var command = _connection.CreateCommand();
-        command.CommandText = "DELETE FROM chats WHERE id = $id;";
-        command.Parameters.AddWithValue("$id", chatId.ToString());
-        command.ExecuteNonQuery();
+        if (_disposed) return;
+
+        var chat = _chatsById.TryGetValue(chatId, out var loadedChat) ? loadedChat : null;
+        var location = _locations.TryGetValue(chatId, out var knownLocation) ? knownLocation : null;
+
+        var attachmentPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (chat is not null)
+        {
+            foreach (var message in chat.Messages)
+            {
+                _messagesById.Remove(message.Id);
+                foreach (var attachment in message.Attachments)
+                {
+                    var fullPath = GetAttachmentFullPath(chatId, attachment);
+                    if (fullPath is not null)
+                        attachmentPaths.Add(fullPath);
+                    _attachmentPaths.Remove(attachment);
+                    _persistedAttachments.Remove(attachment);
+                }
+            }
+        }
+
+        _chatsById.Remove(chatId);
+        _locations.Remove(chatId);
+
+        if (location is not null)
+        {
+            if (location.IsFolderLayout)
+            {
+                var directory = Path.GetDirectoryName(location.FilePath);
+                if (!string.IsNullOrEmpty(directory)
+                    && IsUnderDirectory(directory, _chatsDirectory)
+                    && Directory.Exists(directory))
+                {
+                    Directory.Delete(directory, recursive: true);
+                }
+            }
+            else
+            {
+                TryDeleteFile(location.FilePath);
+                DeleteUnreferencedFiles(attachmentPaths);
+            }
+        }
     }
 
     public void AddMessage(ChatSession chat, Message message)
     {
-        InsertMessage(chat.Id, message, null);
-    }
+        ThrowIfDisposed();
 
-    private void InsertMessage(Guid chatId, Message message, SqliteTransaction? transaction)
-    {
-        using var command = _connection.CreateCommand();
-        command.Transaction = transaction;
-        command.CommandText =
-            "INSERT INTO messages (chat_id, role, content, reasoning, reasoning_duration_ms) " +
-            "VALUES ($chat_id, $role, $content, $reasoning, $reasoning_duration_ms) RETURNING id;";
-        command.Parameters.AddWithValue("$chat_id", chatId.ToString());
-        command.Parameters.AddWithValue("$role", message.Role.ToString());
-        command.Parameters.AddWithValue("$content", message.Content);
-        command.Parameters.AddWithValue("$reasoning", message.Reasoning);
-        command.Parameters.AddWithValue("$reasoning_duration_ms", (object?)message.ReasoningDurationMs ?? DBNull.Value);
-        message.Id = Convert.ToInt64(command.ExecuteScalar());
-
-        foreach (var attachment in message.Attachments)
-            InsertAttachment(message.Id, attachment, transaction);
-    }
-
-    private void InsertAttachment(long messageId, Attachment attachment, SqliteTransaction? transaction)
-    {
-        using var command = _connection.CreateCommand();
-        command.Transaction = transaction;
-        command.CommandText =
-            "INSERT INTO attachments (message_id, kind, file_name, mime_type, size, data) " +
-            "VALUES ($message_id, $kind, $file_name, $mime_type, $size, $data) RETURNING id;";
-        command.Parameters.AddWithValue("$message_id", messageId);
-        command.Parameters.AddWithValue("$kind", (int)attachment.Kind);
-        command.Parameters.AddWithValue("$file_name", attachment.FileName);
-        command.Parameters.AddWithValue("$mime_type", attachment.MimeType);
-        command.Parameters.AddWithValue("$size", attachment.Size);
-        command.Parameters.AddWithValue("$data", attachment.Data);
-        attachment.Id = Convert.ToInt64(command.ExecuteScalar());
+        EnsureMessageId(message);
+        _messagesById[message.Id] = new MessageEntry(chat.Id, message);
+        SaveChat(chat);
     }
 
     public void UpdateMessage(Message message)
     {
         if (_disposed) return;
 
-        using var command = _connection.CreateCommand();
-        command.CommandText =
-            "UPDATE messages SET content = $content, reasoning = $reasoning, " +
-            "reasoning_duration_ms = $reasoning_duration_ms WHERE id = $id;";
-        command.Parameters.AddWithValue("$id", message.Id);
-        command.Parameters.AddWithValue("$content", message.Content);
-        command.Parameters.AddWithValue("$reasoning", message.Reasoning);
-        command.Parameters.AddWithValue("$reasoning_duration_ms", (object?)message.ReasoningDurationMs ?? DBNull.Value);
-        command.ExecuteNonQuery();
+        if (!_messagesById.TryGetValue(message.Id, out var entry))
+        {
+            var chat = _chatsById.Values.FirstOrDefault(candidate =>
+                candidate.Messages.Any(candidateMessage => ReferenceEquals(candidateMessage, message)));
+            if (chat is null) return;
+
+            entry = new MessageEntry(chat.Id, message);
+            _messagesById[message.Id] = entry;
+        }
+
+        if (_chatsById.TryGetValue(entry.ChatId, out var owningChat))
+            SaveChat(owningChat);
     }
 
     public void DeleteMessage(Message message)
@@ -209,41 +251,45 @@ public sealed class ChatStore : IDisposable
     {
         if (_disposed) return;
 
-        var ids = messageIds.Where(id => id > 0).Distinct().ToList();
-        if (ids.Count == 0) return;
-
-        using var transaction = _connection.BeginTransaction();
-        try
+        var entries = new List<(long Id, MessageEntry Entry)>();
+        foreach (var id in messageIds.Distinct())
         {
-            foreach (var id in ids)
+            if (_messagesById.TryGetValue(id, out var entry))
+                entries.Add((id, entry));
+        }
+
+        if (entries.Count == 0) return;
+
+        var affectedChats = new HashSet<Guid>();
+        var attachmentPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var (id, entry) in entries)
+        {
+            affectedChats.Add(entry.ChatId);
+            _messagesById.Remove(id);
+
+            foreach (var attachment in entry.Message.Attachments)
             {
-                using (var attachmentCommand = _connection.CreateCommand())
-                {
-                    attachmentCommand.Transaction = transaction;
-                    attachmentCommand.CommandText = "DELETE FROM attachments WHERE message_id = $id;";
-                    attachmentCommand.Parameters.AddWithValue("$id", id);
-                    attachmentCommand.ExecuteNonQuery();
-                }
-
-                using var messageCommand = _connection.CreateCommand();
-                messageCommand.Transaction = transaction;
-                messageCommand.CommandText = "DELETE FROM messages WHERE id = $id;";
-                messageCommand.Parameters.AddWithValue("$id", id);
-                messageCommand.ExecuteNonQuery();
+                var fullPath = GetAttachmentFullPath(entry.ChatId, attachment);
+                if (fullPath is not null)
+                    attachmentPaths.Add(fullPath);
+                _attachmentPaths.Remove(attachment);
+                _persistedAttachments.Remove(attachment);
             }
+        }
 
-            transaction.Commit();
-        }
-        catch
+        foreach (var chatId in affectedChats)
         {
-            transaction.Rollback();
-            throw;
+            if (_chatsById.TryGetValue(chatId, out var chat))
+                SaveChat(chat);
         }
+
+        DeleteUnreferencedFiles(attachmentPaths);
     }
 
     public ChatSession CreateBranch(ChatSession sourceChat, int messageCount, string title)
     {
-        if (_disposed) throw new ObjectDisposedException(nameof(ChatStore));
+        ThrowIfDisposed();
 
         var count = Math.Clamp(messageCount, 0, sourceChat.Messages.Count);
         var branch = new ChatSession
@@ -254,128 +300,442 @@ public sealed class ChatStore : IDisposable
             CreatedAt = DateTime.Now
         };
 
-        using var transaction = _connection.BeginTransaction();
-        try
+        for (var i = 0; i < count; i++)
         {
-            SaveChat(branch, transaction);
-            for (var i = 0; i < count; i++)
+            var source = sourceChat.Messages[i];
+            var copy = new Message
             {
-                var copy = CloneMessage(sourceChat.Messages[i]);
-                InsertMessage(branch.Id, copy, transaction);
-                branch.Messages.Add(copy);
+                Role = source.Role,
+                Content = source.Content,
+                Reasoning = source.Reasoning,
+                ReasoningDurationMs = source.ReasoningDurationMs
+            };
+
+            foreach (var attachment in source.Attachments)
+            {
+                copy.Attachments.Add(new Attachment
+                {
+                    Kind = attachment.Kind,
+                    FileName = attachment.FileName,
+                    MimeType = attachment.MimeType,
+                    Size = attachment.Size,
+                    Data = (byte[])attachment.Data.Clone()
+                });
             }
 
-            transaction.Commit();
+            branch.Messages.Add(copy);
+        }
+
+        try
+        {
+            SaveChat(branch);
         }
         catch
         {
-            transaction.Rollback();
+            var directory = Path.Combine(_chatsDirectory, branch.Id.ToString());
+            if (IsUnderDirectory(directory, _chatsDirectory) && Directory.Exists(directory))
+                TryDeleteDirectory(directory);
             throw;
         }
 
         return branch;
     }
 
-    private static Message CloneMessage(Message source)
-    {
-        var copy = new Message
-        {
-            Role = source.Role,
-            Content = source.Content,
-            Reasoning = source.Reasoning,
-            ReasoningDurationMs = source.ReasoningDurationMs
-        };
-
-        foreach (var attachment in source.Attachments)
-        {
-            copy.Attachments.Add(new Attachment
-            {
-                Kind = attachment.Kind,
-                FileName = attachment.FileName,
-                MimeType = attachment.MimeType,
-                Size = attachment.Size,
-                Data = (byte[])attachment.Data.Clone()
-            });
-        }
-
-        return copy;
-    }
-
     public void Dispose()
     {
-        if (_disposed) return;
-
         _disposed = true;
-        _connection.Dispose();
     }
 
-    private void EnsureSchema()
+    private LoadedChat? TryLoadChat(ChatFileCandidate candidate)
     {
-        using var command = _connection.CreateCommand();
-        command.CommandText = """
-            CREATE TABLE IF NOT EXISTS chats (
-                id TEXT PRIMARY KEY,
-                title TEXT NOT NULL,
-                is_pinned INTEGER NOT NULL DEFAULT 0,
-                created_at TEXT NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS messages (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                chat_id TEXT NOT NULL,
-                role TEXT NOT NULL,
-                content TEXT NOT NULL,
-                reasoning TEXT NOT NULL DEFAULT '',
-                reasoning_duration_ms INTEGER NULL,
-                FOREIGN KEY (chat_id) REFERENCES chats(id) ON DELETE CASCADE
-            );
-
-            CREATE INDEX IF NOT EXISTS idx_messages_chat_id ON messages(chat_id);
-
-            CREATE TABLE IF NOT EXISTS attachments (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                message_id INTEGER NOT NULL,
-                kind INTEGER NOT NULL,
-                file_name TEXT NOT NULL,
-                mime_type TEXT NOT NULL,
-                size INTEGER NOT NULL,
-                data BLOB NOT NULL,
-                FOREIGN KEY (message_id) REFERENCES messages(id) ON DELETE CASCADE
-            );
-
-            CREATE INDEX IF NOT EXISTS idx_attachments_message_id ON attachments(message_id);
-            """;
-        command.ExecuteNonQuery();
-        EnsureMessageColumns();
-    }
-
-    private void EnsureMessageColumns()
-    {
-        var columns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        using (var command = _connection.CreateCommand())
+        try
         {
-            command.CommandText = "PRAGMA table_info(messages);";
-            using var reader = command.ExecuteReader();
-            while (reader.Read())
-                columns.Add(reader.GetString(1));
+            var json = File.ReadAllText(candidate.FilePath);
+            var dto = JsonSerializer.Deserialize<ChatFileDto>(json, JsonStorage.Options);
+            if (dto is null) return null;
+
+            var chat = new ChatSession
+            {
+                Id = dto.Id == Guid.Empty ? Guid.NewGuid() : dto.Id,
+                Title = string.IsNullOrWhiteSpace(dto.Title) ? "Новый чат" : dto.Title,
+                IsPinned = dto.IsPinned,
+                CreatedAt = dto.CreatedAt == default
+                    ? candidate.LastWriteTimeUtc.ToLocalTime()
+                    : dto.CreatedAt
+            };
+
+            var baseDirectory = Path.GetDirectoryName(candidate.FilePath) ?? _chatsDirectory;
+            var attachmentPaths = new Dictionary<Attachment, string>(ReferenceEqualityComparer.Instance);
+
+            foreach (var messageDto in dto.Messages ?? new List<MessageFileDto>())
+            {
+                var message = new Message
+                {
+                    Id = messageDto.Id,
+                    Role = ParseRole(messageDto.Role),
+                    Content = messageDto.Content ?? "",
+                    Reasoning = messageDto.Reasoning ?? "",
+                    ReasoningDurationMs = messageDto.ReasoningDurationMs
+                };
+
+                foreach (var attachmentDto in messageDto.Attachments ?? new List<AttachmentFileDto>())
+                {
+                    var relativePath = string.IsNullOrWhiteSpace(attachmentDto.File)
+                        ? BuildDefaultRelativePath(
+                            candidate.IsFolderLayout,
+                            chat.Id,
+                            attachmentDto.Id,
+                            attachmentDto.FileName ?? "")
+                        : NormalizeRelativePath(attachmentDto.File);
+
+                    var fullPath = ResolveSafePath(baseDirectory, relativePath);
+                    if (fullPath is null)
+                    {
+                        relativePath = BuildDefaultRelativePath(
+                            candidate.IsFolderLayout,
+                            chat.Id,
+                            attachmentDto.Id,
+                            attachmentDto.FileName ?? "");
+                        fullPath = ResolveSafePath(baseDirectory, relativePath);
+                    }
+
+                    var data = Array.Empty<byte>();
+                    if (fullPath is not null && File.Exists(fullPath))
+                    {
+                        try
+                        {
+                            data = File.ReadAllBytes(fullPath);
+                        }
+                        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                        {
+                            data = Array.Empty<byte>();
+                        }
+                    }
+
+                    var fileName = string.IsNullOrWhiteSpace(attachmentDto.FileName)
+                        ? Path.GetFileName(relativePath)
+                        : attachmentDto.FileName;
+
+                    var attachment = new Attachment
+                    {
+                        Id = attachmentDto.Id,
+                        Kind = ParseAttachmentKind(attachmentDto.Kind),
+                        FileName = string.IsNullOrWhiteSpace(fileName) ? "file" : fileName,
+                        MimeType = string.IsNullOrWhiteSpace(attachmentDto.MimeType)
+                            ? "application/octet-stream"
+                            : attachmentDto.MimeType,
+                        Size = data.Length > 0 ? data.LongLength : attachmentDto.Size,
+                        Data = data
+                    };
+
+                    message.Attachments.Add(attachment);
+                    attachmentPaths[attachment] = relativePath;
+                }
+
+                chat.Messages.Add(message);
+            }
+
+            return new LoadedChat(chat, candidate.FilePath, candidate.IsFolderLayout, attachmentPaths, candidate.LastWriteTimeUtc);
+        }
+        catch (Exception ex) when (ex is IOException
+                                   or UnauthorizedAccessException
+                                   or JsonException
+                                   or NotSupportedException
+                                   or ArgumentException
+                                   or FormatException)
+        {
+            return null;
+        }
+    }
+
+    private void RegisterLoadedChat(LoadedChat loaded)
+    {
+        var chat = loaded.Chat;
+        _chatsById[chat.Id] = chat;
+        _locations[chat.Id] = new ChatLocation(loaded.FilePath, loaded.IsFolderLayout);
+
+        foreach (var message in chat.Messages)
+        {
+            EnsureMessageId(message);
+            _messagesById[message.Id] = new MessageEntry(chat.Id, message);
+
+            foreach (var attachment in message.Attachments)
+            {
+                EnsureAttachmentId(attachment);
+                if (loaded.AttachmentPaths.TryGetValue(attachment, out var relativePath))
+                {
+                    _attachmentPaths[attachment] = relativePath;
+                    if (attachment.Data.Length > 0)
+                        _persistedAttachments.Add(attachment);
+                }
+            }
+        }
+    }
+
+    private void ResetState()
+    {
+        _locations.Clear();
+        _chatsById.Clear();
+        _messagesById.Clear();
+        _attachmentPaths.Clear();
+        _persistedAttachments.Clear();
+        _nextMessageId = 1;
+        _nextAttachmentId = 1;
+    }
+
+    private ChatLocation GetOrCreateLocation(ChatSession chat)
+    {
+        if (_locations.TryGetValue(chat.Id, out var location))
+            return location;
+
+        var directory = Path.Combine(_chatsDirectory, chat.Id.ToString());
+        return new ChatLocation(Path.Combine(directory, ChatFileName), IsFolderLayout: true);
+    }
+
+    private string GetAttachmentRelativePath(ChatSession chat, ChatLocation location, Attachment attachment)
+    {
+        if (_attachmentPaths.TryGetValue(attachment, out var existing)
+            && !string.IsNullOrWhiteSpace(existing))
+        {
+            return NormalizeRelativePath(existing);
         }
 
-        if (!columns.Contains("reasoning"))
-            ExecuteNonQuery("ALTER TABLE messages ADD COLUMN reasoning TEXT NOT NULL DEFAULT '';");
-
-        if (!columns.Contains("reasoning_duration_ms"))
-            ExecuteNonQuery("ALTER TABLE messages ADD COLUMN reasoning_duration_ms INTEGER NULL;");
+        return BuildDefaultRelativePath(
+            location.IsFolderLayout,
+            chat.Id,
+            attachment.Id,
+            attachment.FileName);
     }
 
-    private void ExecuteNonQuery(string sql)
+    private string? GetAttachmentFullPath(Guid chatId, Attachment attachment)
     {
-        using var command = _connection.CreateCommand();
-        command.CommandText = sql;
-        command.ExecuteNonQuery();
+        if (!_attachmentPaths.TryGetValue(attachment, out var relativePath)) return null;
+        if (!_locations.TryGetValue(chatId, out var location)) return null;
+        return ResolveSafePath(location.Directory, relativePath);
     }
 
-    private static MessageRole ParseRole(string value)
+    private void DeleteUnreferencedFiles(IEnumerable<string> candidatePaths)
     {
-        return Enum.TryParse<MessageRole>(value, out var role) ? role : MessageRole.Assistant;
+        var stillReferenced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var chat in _chatsById.Values)
+        {
+            if (!_locations.TryGetValue(chat.Id, out var location)) continue;
+
+            foreach (var message in chat.Messages)
+            {
+                foreach (var attachment in message.Attachments)
+                {
+                    if (!_attachmentPaths.TryGetValue(attachment, out var relativePath)) continue;
+                    var fullPath = ResolveSafePath(location.Directory, relativePath);
+                    if (fullPath is not null)
+                        stillReferenced.Add(fullPath);
+                }
+            }
+        }
+
+        foreach (var path in candidatePaths)
+        {
+            if (!stillReferenced.Contains(path))
+                TryDeleteFile(path);
+        }
     }
+
+    private void EnsureMessageId(Message message)
+    {
+        if (message.Id <= 0
+            || (_messagesById.TryGetValue(message.Id, out var existing)
+                && !ReferenceEquals(existing.Message, message)))
+        {
+            message.Id = _nextMessageId++;
+            return;
+        }
+
+        if (message.Id >= _nextMessageId)
+            _nextMessageId = message.Id + 1;
+    }
+
+    private void EnsureAttachmentId(Attachment attachment)
+    {
+        if (attachment.Id <= 0)
+            attachment.Id = _nextAttachmentId++;
+
+        if (attachment.Id >= _nextAttachmentId)
+            _nextAttachmentId = attachment.Id + 1;
+    }
+
+    private static string? FindChatFileInDirectory(string directory)
+    {
+        var preferred = Path.Combine(directory, ChatFileName);
+        if (File.Exists(preferred)) return preferred;
+
+        try
+        {
+            return Directory
+                .EnumerateFiles(directory, "*.json", SearchOption.TopDirectoryOnly)
+                .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
+                .FirstOrDefault();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    private static string BuildDefaultRelativePath(bool folderLayout, Guid chatId, long attachmentId, string fileName)
+    {
+        var safeName = SanitizeFileName(fileName);
+        var prefix = attachmentId > 0 ? $"{attachmentId}_" : "";
+        return folderLayout
+            ? $"{AttachmentsFolderName}/{prefix}{safeName}"
+            : $"{AttachmentsFolderName}/{chatId:N}/{prefix}{safeName}";
+    }
+
+    private static string SanitizeFileName(string fileName)
+    {
+        var name = Path.GetFileName(fileName);
+        if (string.IsNullOrWhiteSpace(name)) return "file";
+
+        var invalidChars = Path.GetInvalidFileNameChars();
+        var builder = new StringBuilder(name.Length);
+        foreach (var ch in name)
+            builder.Append(invalidChars.Contains(ch) ? '_' : ch);
+
+        var result = builder.ToString().Trim();
+        if (result.Length == 0 || result is "." or "..")
+            return "file";
+
+        if (result.Length > 120)
+        {
+            var extension = Path.GetExtension(result);
+            if (extension.Length > 20) extension = "";
+            result = result[..(120 - extension.Length)] + extension;
+        }
+
+        return result;
+    }
+
+    private static string NormalizeRelativePath(string path)
+    {
+        return path.Replace('\\', '/').TrimStart('/');
+    }
+
+    private static string? ResolveSafePath(string baseDirectory, string relativePath)
+    {
+        if (string.IsNullOrWhiteSpace(relativePath) || Path.IsPathRooted(relativePath))
+            return null;
+
+        var baseFull = Path.GetFullPath(baseDirectory);
+        var fullPath = Path.GetFullPath(Path.Combine(
+            baseFull,
+            relativePath.Replace('/', Path.DirectorySeparatorChar)));
+
+        var prefix = baseFull.EndsWith(Path.DirectorySeparatorChar)
+            ? baseFull
+            : baseFull + Path.DirectorySeparatorChar;
+
+        return fullPath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+            ? fullPath
+            : null;
+    }
+
+    private static bool IsUnderDirectory(string path, string directory)
+    {
+        var fullPath = Path.GetFullPath(path);
+        var fullDirectory = Path.GetFullPath(directory);
+        var prefix = fullDirectory.EndsWith(Path.DirectorySeparatorChar)
+            ? fullDirectory
+            : fullDirectory + Path.DirectorySeparatorChar;
+        return fullPath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static void TryDeleteFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+                File.Delete(path);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Файл может быть занят другим процессом — не роняем приложение.
+        }
+    }
+
+    private static void TryDeleteDirectory(string path)
+    {
+        try
+        {
+            if (Directory.Exists(path))
+                Directory.Delete(path, recursive: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // Каталог может быть занят другим процессом — не роняем приложение.
+        }
+    }
+
+    private static MessageRole ParseRole(string? value)
+    {
+        return Enum.TryParse<MessageRole>(value, ignoreCase: true, out var role)
+            ? role
+            : MessageRole.Assistant;
+    }
+
+    private static AttachmentKind ParseAttachmentKind(string? value)
+    {
+        return Enum.TryParse<AttachmentKind>(value, ignoreCase: true, out var kind)
+            ? kind
+            : AttachmentKind.Text;
+    }
+
+    private void ThrowIfDisposed()
+    {
+        if (_disposed)
+            throw new ObjectDisposedException(nameof(ChatStore));
+    }
+
+    private sealed record ChatLocation(string FilePath, bool IsFolderLayout)
+    {
+        public string Directory => Path.GetDirectoryName(FilePath) ?? "";
+    }
+
+    private sealed record ChatFileCandidate(string FilePath, bool IsFolderLayout, DateTime LastWriteTimeUtc);
+
+    private sealed record LoadedChat(
+        ChatSession Chat,
+        string FilePath,
+        bool IsFolderLayout,
+        Dictionary<Attachment, string> AttachmentPaths,
+        DateTime LastWriteTimeUtc);
+
+    private readonly record struct MessageEntry(Guid ChatId, Message Message);
+}
+
+internal sealed class ChatFileDto
+{
+    public Guid Id { get; set; }
+    public string Title { get; set; } = "Новый чат";
+    public bool IsPinned { get; set; }
+    public DateTime CreatedAt { get; set; }
+    public List<MessageFileDto>? Messages { get; set; } = new();
+}
+
+internal sealed class MessageFileDto
+{
+    public long Id { get; set; }
+    public string Role { get; set; } = "Assistant";
+    public string Content { get; set; } = "";
+    public string Reasoning { get; set; } = "";
+    public long? ReasoningDurationMs { get; set; }
+    public List<AttachmentFileDto>? Attachments { get; set; } = new();
+}
+
+internal sealed class AttachmentFileDto
+{
+    public long Id { get; set; }
+    public string Kind { get; set; } = "Text";
+    public string FileName { get; set; } = "";
+    public string MimeType { get; set; } = "application/octet-stream";
+    public long Size { get; set; }
+    public string File { get; set; } = "";
 }
