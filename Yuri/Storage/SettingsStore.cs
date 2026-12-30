@@ -84,7 +84,8 @@ public sealed class SettingsStore
         settings.Agent ??= new AgentSettings();
         settings.Agent.ManualAutoApproveTools ??= AgentToolNames.SafeDefault.ToList();
         settings.Agent.AutopilotConfirmTools ??= new();
-        if (settings.Agent.PolicyVersion < AgentSettings.CurrentPolicyVersion)
+        var policyVersion = settings.Agent.PolicyVersion;
+        if (policyVersion < 2)
         {
             var addedSafeTools = new[]
             {
@@ -97,9 +98,29 @@ public sealed class SettingsStore
                 if (!settings.Agent.ManualAutoApproveTools.Contains(tool, StringComparer.OrdinalIgnoreCase))
                     settings.Agent.ManualAutoApproveTools.Add(tool);
             }
-
-            settings.Agent.PolicyVersion = AgentSettings.CurrentPolicyVersion;
         }
+
+        if (policyVersion < 3)
+        {
+            var addedSafeTools = new[]
+            {
+                AgentToolNames.FindFiles,
+                AgentToolNames.FetchUrl,
+                AgentToolNames.WebSearch,
+                AgentToolNames.ReadClipboard
+            };
+            foreach (var tool in addedSafeTools)
+            {
+                if (!settings.Agent.ManualAutoApproveTools.Contains(tool, StringComparer.OrdinalIgnoreCase))
+                    settings.Agent.ManualAutoApproveTools.Add(tool);
+            }
+
+            if (!settings.Agent.AutopilotConfirmTools.Contains(AgentToolNames.RunCommand, StringComparer.OrdinalIgnoreCase))
+                settings.Agent.AutopilotConfirmTools.Add(AgentToolNames.RunCommand);
+        }
+
+        if (policyVersion < AgentSettings.CurrentPolicyVersion)
+            settings.Agent.PolicyVersion = AgentSettings.CurrentPolicyVersion;
         settings.Agent.AllowedDirectories ??= new();
         settings.Agent.IncludePatterns ??= new();
         settings.Agent.ExcludePatterns ??= new()

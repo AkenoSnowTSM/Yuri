@@ -41,6 +41,12 @@ public static class AgentToolNames
     public const string ExtractArchive = "extract_archive";
     public const string CreateArchive = "create_archive";
     public const string ReadImage = "read_image";
+    public const string FindFiles = "find_files";
+    public const string RunCommand = "run_command";
+    public const string FetchUrl = "fetch_url";
+    public const string WebSearch = "web_search";
+    public const string ReadClipboard = "read_clipboard";
+    public const string WriteClipboard = "write_clipboard";
 
     public static readonly string[] All =
     {
@@ -58,7 +64,13 @@ public static class AgentToolNames
         ListArchive,
         ExtractArchive,
         CreateArchive,
-        ReadImage
+        ReadImage,
+        FindFiles,
+        RunCommand,
+        FetchUrl,
+        WebSearch,
+        ReadClipboard,
+        WriteClipboard
     };
 
     public static readonly string[] SafeDefault =
@@ -69,7 +81,11 @@ public static class AgentToolNames
         ReadSkill,
         GetFileInfo,
         ListArchive,
-        ReadImage
+        ReadImage,
+        FindFiles,
+        FetchUrl,
+        WebSearch,
+        ReadClipboard
     };
 }
 

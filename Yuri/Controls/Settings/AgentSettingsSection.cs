@@ -37,7 +37,13 @@ public class AgentSettingsSection : ISettingsCategory
         (AgentToolNames.ListArchive, "list_archive — просмотр .zip архива"),
         (AgentToolNames.ExtractArchive, "extract_archive — распаковка .zip архива"),
         (AgentToolNames.CreateArchive, "create_archive — создание .zip архива"),
-        (AgentToolNames.ReadImage, "read_image — чтение изображения")
+        (AgentToolNames.ReadImage, "read_image — чтение изображения"),
+        (AgentToolNames.FindFiles, "find_files — поиск файлов по маске"),
+        (AgentToolNames.RunCommand, "run_command — выполнение команды терминала"),
+        (AgentToolNames.FetchUrl, "fetch_url — загрузка веб-страницы"),
+        (AgentToolNames.WebSearch, "web_search — поиск в интернете"),
+        (AgentToolNames.ReadClipboard, "read_clipboard — чтение буфера обмена"),
+        (AgentToolNames.WriteClipboard, "write_clipboard — запись в буфер обмена")
     };
 
     private readonly AgentSettings _settings;

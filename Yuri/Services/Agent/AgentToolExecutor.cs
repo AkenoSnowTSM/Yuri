@@ -1,12 +1,16 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
+using System.Threading.Tasks;
 using Yuri.Models;
 using Yuri.Models.Settings;
 using Yuri.Storage;
@@ -49,6 +53,12 @@ public sealed class AgentPreparedCall
     internal bool Recursive { get; init; }
     internal bool CaseSensitive { get; init; }
     internal bool ReplaceAll { get; init; }
+    internal bool UseRegex { get; init; }
+    internal int ContextLines { get; init; }
+    internal string? FindKind { get; init; }
+    internal string? Command { get; init; }
+    internal string? Url { get; init; }
+    internal int MaxChars { get; init; }
     internal List<AgentArchivePlanEntry>? ArchiveEntries { get; init; }
     internal int ArchiveEntryCount { get; init; }
     internal int ArchiveDirectoryCount { get; init; }
@@ -75,11 +85,19 @@ public sealed partial class AgentToolExecutor
     private const int MaxArchiveEntries = 5000;
     private const long MaxArchiveTotalBytes = 512L * 1024 * 1024;
     private const int MaxArchiveListEntries = 1000;
+    private const int MaxFindEntries = 50000;
+    private const int CommandTimeoutSeconds = 60;
+    private const int MaxCommandOutputChars = 10000;
+    private const int MaxHttpResponseBytes = 2 * 1024 * 1024;
+
+    private static readonly HttpClient SharedHttpClient = CreateHttpClient();
 
     private readonly AgentSettings _settings;
     private readonly ChatSession _chat;
     private readonly string? _skillsDirectory;
     private readonly bool _supportsVision;
+    private readonly Func<string?>? _clipboardReader;
+    private readonly Action<string>? _clipboardWriter;
     private readonly List<string> _allowedDirectories = new();
     private readonly List<string> _allowedFiles = new();
     private readonly List<string> _includePatterns;
@@ -89,12 +107,16 @@ public sealed partial class AgentToolExecutor
         AgentSettings settings,
         ChatSession chat,
         string? skillsDirectory = null,
-        bool supportsVision = true)
+        bool supportsVision = true,
+        Func<string?>? clipboardReader = null,
+        Action<string>? clipboardWriter = null)
     {
         _settings = settings;
         _chat = chat;
         _skillsDirectory = skillsDirectory;
         _supportsVision = supportsVision;
+        _clipboardReader = clipboardReader;
+        _clipboardWriter = clipboardWriter;
 
         foreach (var directory in settings.AllowedDirectories.Concat(chat.ExtraDirectories))
             AddNormalizedPath(_allowedDirectories, directory);
@@ -133,6 +155,12 @@ public sealed partial class AgentToolExecutor
             AgentToolNames.ExtractArchive => PrepareExtractArchive(args),
             AgentToolNames.CreateArchive => PrepareCreateArchive(args),
             AgentToolNames.ReadImage => PrepareReadImage(args),
+            AgentToolNames.FindFiles => PrepareFindFiles(args),
+            AgentToolNames.RunCommand => PrepareRunCommand(args),
+            AgentToolNames.FetchUrl => PrepareFetchUrl(args),
+            AgentToolNames.WebSearch => PrepareWebSearch(args),
+            AgentToolNames.ReadClipboard => PrepareReadClipboard(),
+            AgentToolNames.WriteClipboard => PrepareWriteClipboard(args),
             _ => throw new AgentToolException($"Неизвестный инструмент: {toolName}.")
         };
     }
@@ -158,6 +186,12 @@ public sealed partial class AgentToolExecutor
             AgentToolNames.ExtractArchive => ExecuteExtractArchive(prepared, ct),
             AgentToolNames.CreateArchive => ExecuteCreateArchive(prepared, ct),
             AgentToolNames.ReadImage => ExecuteReadImage(prepared),
+            AgentToolNames.FindFiles => ExecuteFindFiles(prepared, ct),
+            AgentToolNames.RunCommand => ExecuteRunCommandAsync(prepared, ct).GetAwaiter().GetResult(),
+            AgentToolNames.FetchUrl => ExecuteFetchUrlAsync(prepared, ct).GetAwaiter().GetResult(),
+            AgentToolNames.WebSearch => ExecuteWebSearchAsync(prepared, ct).GetAwaiter().GetResult(),
+            AgentToolNames.ReadClipboard => ExecuteReadClipboard(),
+            AgentToolNames.WriteClipboard => ExecuteWriteClipboard(prepared),
             _ => throw new AgentToolException($"Неизвестный инструмент: {prepared.ToolName}.")
         };
 
@@ -238,6 +272,7 @@ public sealed partial class AgentToolExecutor
             ? GetDefaultRoot()
             : ResolvePath(rawPath);
 
+        EnsureAllowedLocation(target);
         if (!File.Exists(target) && !Directory.Exists(target))
             throw new AgentToolException($"Путь не найден: {target}");
 
@@ -245,12 +280,19 @@ public sealed partial class AgentToolExecutor
 
         var glob = GetOptionalString(args, "glob");
         var caseSensitive = GetOptionalBool(args, "case_sensitive", "caseSensitive", false);
+        var useRegex = GetOptionalBool(args, "use_regex", "useRegex", false);
+        if (useRegex)
+            BuildSearchRegex(query, caseSensitive);
+        var context = GetOptionalInt(args, "context", "context_lines", "contextLines") ?? 1;
+        context = Math.Clamp(context, 0, 5);
         var maxResults = GetOptionalInt(args, "max_results", "maxResults");
         maxResults = maxResults is int value ? Math.Clamp(value, 1, MaxSearchResults) : 100;
 
         var shortQuery = query.Length > 40 ? query[..39] + "…" : query;
-        var targetLabel = Path.GetFileName(target);
+        var targetLabel = Path.GetFileName(Path.TrimEndingDirectorySeparator(target));
+        if (string.IsNullOrEmpty(targetLabel)) targetLabel = GetDisplayPath(target);
         var globText = string.IsNullOrWhiteSpace(glob) ? "" : $", маска {glob}";
+        var modeText = useRegex ? ", регулярное выражение" : "";
 
         return new AgentPreparedCall
         {
@@ -260,11 +302,186 @@ public sealed partial class AgentToolExecutor
             Query = query,
             Glob = glob,
             CaseSensitive = caseSensitive,
+            UseRegex = useRegex,
+            ContextLines = context,
             MaxResults = maxResults ?? 100,
             RunningText = $"Ищет «{shortQuery}» в {targetLabel}...",
             CompletedText = $"Поиск «{shortQuery}» в {targetLabel}",
-            PreviewText = $"Путь: {GetDisplayPath(target)}\nЗапрос: {query}{globText}\n" +
-                          $"Учитывать регистр: {(caseSensitive ? "да" : "нет")}\nМаксимум совпадений: {maxResults}"
+            PreviewText = $"Путь: {GetDisplayPath(target)}\nЗапрос: {query}{globText}{modeText}\n" +
+                          $"Учитывать регистр: {(caseSensitive ? "да" : "нет")}\n" +
+                          $"Строк контекста: {context}\nМаксимум совпадений: {maxResults}"
+        };
+    }
+
+    private AgentPreparedCall PrepareFindFiles(JsonElement args)
+    {
+        var rawPath = GetOptionalString(args, "path", "directory", "folder");
+        var target = string.IsNullOrWhiteSpace(rawPath)
+            ? GetDefaultRoot()
+            : ResolvePath(rawPath);
+        EnsureAllowedLocation(target);
+        if (!Directory.Exists(target))
+        {
+            throw new AgentToolException(File.Exists(target)
+                ? $"find_files ищет только в директориях, а указан файл: {target}"
+                : $"Директория не найдена: {target}");
+        }
+
+        EnsureAllowed(target, isFile: false);
+        var pattern = GetOptionalString(args, "pattern", "query", "mask", "glob", "name");
+        pattern = string.IsNullOrWhiteSpace(pattern) ? "*" : pattern.Trim();
+        var kind = (GetOptionalString(args, "kind", "type") ?? "all").Trim().ToLowerInvariant();
+        var findKind = kind switch
+        {
+            "" or "all" or "any" => "all",
+            "file" or "files" => "files",
+            "dir" or "dirs" or "directory" or "directories" or "folder" or "folders" => "directories",
+            _ => throw new AgentToolException("Параметр kind должен быть all, files или directories.")
+        };
+        var maxResults = GetOptionalInt(args, "max_results", "maxResults", "limit");
+        maxResults = maxResults is int value ? Math.Clamp(value, 1, 500) : 100;
+
+        var rootName = Path.GetFileName(Path.TrimEndingDirectorySeparator(target));
+        if (string.IsNullOrEmpty(rootName)) rootName = GetDisplayPath(target);
+        var kindLabel = findKind switch
+        {
+            "files" => "файлы",
+            "directories" => "папки",
+            _ => "файлы и папки"
+        };
+
+        return new AgentPreparedCall
+        {
+            ToolName = AgentToolNames.FindFiles,
+            TargetPath = target,
+            ResolvedPath = target,
+            Query = pattern,
+            FindKind = findKind,
+            MaxResults = maxResults ?? 100,
+            RunningText = $"Ищет {kindLabel} по маске «{pattern}» в {rootName}...",
+            CompletedText = $"Поиск {kindLabel} «{pattern}» в {rootName}",
+            PreviewText = $"Путь: {GetDisplayPath(target)}\nМаска: {pattern}\nТип: {kindLabel}\n" +
+                          $"Максимум результатов: {maxResults}"
+        };
+    }
+
+    private AgentPreparedCall PrepareRunCommand(JsonElement args)
+    {
+        var command = GetRequiredString(args, "command", "cmd").Trim();
+        if (command.Length == 0)
+            throw new AgentToolException("Параметр command не может быть пустым.");
+
+        var rawDirectory = GetOptionalString(
+            args,
+            "working_directory",
+            "workingDirectory",
+            "cwd",
+            "directory",
+            "workdir",
+            "path");
+        var workingDirectory = string.IsNullOrWhiteSpace(rawDirectory)
+            ? GetDefaultRoot()
+            : ResolvePath(rawDirectory);
+        EnsureAllowedLocation(workingDirectory);
+        if (File.Exists(workingDirectory))
+            throw new AgentToolException($"Рабочая директория указывает на файл: {workingDirectory}");
+        if (!Directory.Exists(workingDirectory))
+            throw new AgentToolException($"Рабочая директория не найдена: {workingDirectory}");
+
+        EnsureAllowed(workingDirectory, isFile: false);
+        var displayDirectory = GetDisplayPath(workingDirectory);
+        var previewCommand = command.Length > 4000 ? command[..4000] + "\n… (команда сокращена)" : command;
+
+        return new AgentPreparedCall
+        {
+            ToolName = AgentToolNames.RunCommand,
+            TargetPath = workingDirectory,
+            ResolvedPath = workingDirectory,
+            Command = command,
+            RunningText = "Выполняет команду...",
+            CompletedText = "Команда выполнена",
+            PreviewText = $"Команда:\n{previewCommand}\n\nРабочая директория: {displayDirectory}\n" +
+                          $"Таймаут: {CommandTimeoutSeconds} сек."
+        };
+    }
+
+    private AgentPreparedCall PrepareFetchUrl(JsonElement args)
+    {
+        var rawUrl = GetRequiredString(args, "url", "link").Trim();
+        if (!Uri.TryCreate(rawUrl, UriKind.Absolute, out var uri)
+            || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
+        {
+            throw new AgentToolException("Параметр url должен быть абсолютным http:// или https:// адресом.");
+        }
+
+        var maxChars = GetOptionalInt(args, "max_chars", "maxChars", "max_length", "maxLength");
+        maxChars = maxChars is int value ? Math.Clamp(value, 1000, 20000) : 12000;
+        var host = uri.Host;
+
+        return new AgentPreparedCall
+        {
+            ToolName = AgentToolNames.FetchUrl,
+            TargetPath = uri.ToString(),
+            ResolvedPath = uri.ToString(),
+            Url = uri.ToString(),
+            MaxChars = maxChars ?? 12000,
+            RunningText = $"Загружает {host}...",
+            CompletedText = $"Загружена страница {host}",
+            PreviewText = $"URL: {uri}\nЛимит текста: {maxChars} символов"
+        };
+    }
+
+    private AgentPreparedCall PrepareWebSearch(JsonElement args)
+    {
+        var query = GetRequiredString(args, "query", "q").Trim();
+        if (query.Length == 0)
+            throw new AgentToolException("Параметр query не может быть пустым.");
+
+        var maxResults = GetOptionalInt(args, "max_results", "maxResults", "limit");
+        maxResults = maxResults is int value ? Math.Clamp(value, 1, 8) : 6;
+        var shortQuery = query.Length > 40 ? query[..39] + "…" : query;
+
+        return new AgentPreparedCall
+        {
+            ToolName = AgentToolNames.WebSearch,
+            TargetPath = "DuckDuckGo",
+            ResolvedPath = null,
+            Query = query,
+            MaxResults = maxResults ?? 6,
+            RunningText = $"Ищет в интернете «{shortQuery}»...",
+            CompletedText = $"Поиск в интернете «{shortQuery}»",
+            PreviewText = $"Запрос: {query}\nПровайдер: DuckDuckGo (HTML)\nРезультатов: {maxResults}"
+        };
+    }
+
+    private AgentPreparedCall PrepareReadClipboard()
+    {
+        return new AgentPreparedCall
+        {
+            ToolName = AgentToolNames.ReadClipboard,
+            TargetPath = "Буфер обмена",
+            RunningText = "Читает буфер обмена...",
+            CompletedText = "Прочитан буфер обмена",
+            PreviewText = "Будет прочитан текст из системного буфера обмена."
+        };
+    }
+
+    private AgentPreparedCall PrepareWriteClipboard(JsonElement args)
+    {
+        var text = GetRequiredStringAllowEmpty(args, "text", "content", "value");
+        var preview = text.Length > 1000
+            ? text[..1000] + $"\n… (ещё {text.Length - 1000} символов)"
+            : text;
+        if (preview.Length == 0) preview = "(пустой текст)";
+
+        return new AgentPreparedCall
+        {
+            ToolName = AgentToolNames.WriteClipboard,
+            TargetPath = "Буфер обмена",
+            NewContent = text,
+            RunningText = "Записывает в буфер обмена...",
+            CompletedText = "Текст записан в буфер обмена",
+            PreviewText = $"Будет записано в буфер обмена ({text.Length} символов):\n{preview}"
         };
     }
 
@@ -1039,6 +1256,8 @@ public sealed partial class AgentToolExecutor
         var root = FindContainingRoot(target) ?? (File.Exists(target) ? Path.GetDirectoryName(target)! : target);
         var query = prepared.Query ?? "";
         var comparison = prepared.CaseSensitive ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+        var regex = prepared.UseRegex ? BuildSearchRegex(query, prepared.CaseSensitive) : null;
+        var contextLines = Math.Clamp(prepared.ContextLines, 0, 5);
         var maxResults = prepared.MaxResults <= 0 ? 100 : prepared.MaxResults;
         var files = new List<string>();
 
@@ -1056,9 +1275,13 @@ public sealed partial class AgentToolExecutor
                 if (Directory.Exists(entry)) continue;
                 if (IsExcluded(entry, root)) continue;
                 if (!IsIncluded(entry, root)) continue;
-                if (!string.IsNullOrWhiteSpace(prepared.Glob)
-                    && !GlobMatch(Path.GetFileName(entry), prepared.Glob))
-                    continue;
+                if (!string.IsNullOrWhiteSpace(prepared.Glob))
+                {
+                    var relative = Path.GetRelativePath(root, entry).Replace('\\', '/');
+                    if (!MatchesGlobFilter(relative, Path.GetFileName(entry), prepared.Glob))
+                        continue;
+                }
+
                 files.Add(entry);
                 if (files.Count >= MaxSearchFiles) break;
             }
@@ -1097,11 +1320,45 @@ public sealed partial class AgentToolExecutor
             for (var i = 0; i < lines.Length; i++)
             {
                 ct.ThrowIfCancellationRequested();
-                if (lines[i].IndexOf(query, comparison) < 0) continue;
+                bool matched;
+                if (regex is not null)
+                {
+                    try
+                    {
+                        matched = regex.IsMatch(lines[i]);
+                    }
+                    catch (RegexMatchTimeoutException)
+                    {
+                        throw new AgentToolException("Превышен таймаут выполнения регулярного выражения.");
+                    }
+                }
+                else
+                {
+                    matched = lines[i].IndexOf(query, comparison) >= 0;
+                }
+
+                if (!matched) continue;
 
                 var relative = Path.GetRelativePath(root, file).Replace('\\', '/');
-                var lineText = lines[i].Length > 240 ? lines[i][..239] + "…" : lines[i];
-                builder.Append(relative).Append(':').Append(i + 1).Append(": ").AppendLine(lineText);
+                if (contextLines > 0)
+                {
+                    var start = Math.Max(0, i - contextLines);
+                    var end = Math.Min(lines.Length - 1, i + contextLines);
+                    for (var j = start; j <= end; j++)
+                    {
+                        builder.Append(j == i ? "" : "  ")
+                            .Append(relative).Append(':').Append(j + 1).Append(": ")
+                            .AppendLine(TruncateSearchLine(lines[j]));
+                    }
+
+                    builder.AppendLine();
+                }
+                else
+                {
+                    builder.Append(relative).Append(':').Append(i + 1).Append(": ")
+                        .AppendLine(TruncateSearchLine(lines[i]));
+                }
+
                 matches++;
                 if (matches >= maxResults)
                 {
@@ -1114,6 +1371,776 @@ public sealed partial class AgentToolExecutor
         if (matches == 0)
             return $"Совпадений не найдено: «{query}».";
         return builder.ToString().TrimEnd();
+    }
+
+    private static string TruncateSearchLine(string line)
+    {
+        return line.Length > 240 ? line[..239] + "…" : line;
+    }
+
+    private static Regex BuildSearchRegex(string pattern, bool caseSensitive)
+    {
+        try
+        {
+            var options = RegexOptions.CultureInvariant
+                          | (caseSensitive ? RegexOptions.None : RegexOptions.IgnoreCase);
+            return new Regex(pattern, options, TimeSpan.FromSeconds(1));
+        }
+        catch (ArgumentException ex)
+        {
+            throw new AgentToolException($"Некорректное регулярное выражение: {ex.Message}");
+        }
+    }
+
+    private static bool MatchesGlobFilter(string relative, string fileName, string? pattern)
+    {
+        if (string.IsNullOrWhiteSpace(pattern)) return true;
+        var normalized = pattern.Trim().Replace('\\', '/');
+        if (!normalized.Contains('/'))
+            return GlobMatch(fileName, normalized);
+
+        if (GlobMatch(relative, normalized)) return true;
+        if (normalized.StartsWith("**/", StringComparison.Ordinal)
+            && GlobMatch(relative, normalized[3..]))
+        {
+            return true;
+        }
+
+        return GlobMatch(relative, "**/" + normalized.TrimStart('/'));
+    }
+
+    private static bool MatchesFindPattern(string relative, string fileName, string pattern)
+    {
+        if (pattern is "*" or "**" or "**/*") return true;
+        var normalized = pattern.Replace('\\', '/').Trim();
+        if (normalized.Length == 0) return true;
+
+        var hasWildcard = normalized.IndexOfAny(new[] { '*', '?' }) >= 0;
+        if (!hasWildcard)
+        {
+            if (normalized.Contains('/'))
+                return relative.Contains(normalized.Trim('/'), StringComparison.OrdinalIgnoreCase);
+            return fileName.Contains(normalized, StringComparison.OrdinalIgnoreCase)
+                   || relative.Contains(normalized, StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (normalized.Contains('/'))
+        {
+            if (GlobMatch(relative, normalized)) return true;
+            if (normalized.StartsWith("**/", StringComparison.Ordinal)
+                && GlobMatch(relative, normalized[3..]))
+            {
+                return true;
+            }
+
+            return GlobMatch(relative, "**/" + normalized.TrimStart('/'));
+        }
+
+        return GlobMatch(fileName, normalized) || GlobMatch(relative, normalized);
+    }
+
+    private string ExecuteFindFiles(AgentPreparedCall prepared, CancellationToken ct)
+    {
+        var target = prepared.ResolvedPath!;
+        var root = FindContainingRoot(target) ?? target;
+        var pattern = string.IsNullOrWhiteSpace(prepared.Query) ? "*" : prepared.Query!;
+        var kind = prepared.FindKind ?? "all";
+        var maxResults = prepared.MaxResults <= 0 ? 100 : prepared.MaxResults;
+
+        var entries = new List<string>();
+        EnumerateEntries(target, recursive: true, root, entries, MaxFindEntries, ct);
+
+        var builder = new StringBuilder();
+        var count = 0;
+        foreach (var entry in entries)
+        {
+            ct.ThrowIfCancellationRequested();
+            var isDirectory = Directory.Exists(entry);
+            if (isDirectory && kind == "files") continue;
+            if (!isDirectory && kind == "directories") continue;
+            if (!isDirectory && !IsIncluded(entry, root)) continue;
+
+            var relative = Path.GetRelativePath(root, entry).Replace('\\', '/');
+            var fileName = Path.GetFileName(entry);
+            if (!MatchesFindPattern(relative, fileName, pattern)) continue;
+
+            builder.Append(relative);
+            if (isDirectory) builder.Append('/');
+            builder.AppendLine();
+            count++;
+            if (count >= maxResults)
+            {
+                builder.AppendLine($"… (показано не более {maxResults} результатов; уточните маску или путь)");
+                break;
+            }
+        }
+
+        if (count == 0)
+            return $"Ничего не найдено по маске «{pattern}» в {GetDisplayPath(target)}.";
+        return builder.ToString().TrimEnd();
+    }
+
+    private string ExecuteReadClipboard()
+    {
+        if (_clipboardReader is null)
+            throw new AgentToolException("Буфер обмена недоступен в текущем окружении.");
+
+        string? text;
+        try
+        {
+            text = _clipboardReader();
+        }
+        catch (AgentToolException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            throw new AgentToolException($"Не удалось прочитать буфер обмена: {ex.Message}");
+        }
+
+        if (string.IsNullOrEmpty(text))
+            return "Буфер обмена пуст или не содержит текста.";
+
+        const int maxChars = 20000;
+        var content = text.Length > maxChars
+            ? text[..maxChars] + "\n… (текст сокращён)"
+            : text;
+        return $"Текст из буфера обмена ({text.Length} символов):\n{content}";
+    }
+
+    private string ExecuteWriteClipboard(AgentPreparedCall prepared)
+    {
+        if (_clipboardWriter is null)
+            throw new AgentToolException("Буфер обмена недоступен в текущем окружении.");
+
+        var text = prepared.NewContent ?? "";
+        try
+        {
+            _clipboardWriter(text);
+        }
+        catch (AgentToolException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            throw new AgentToolException($"Не удалось записать в буфер обмена: {ex.Message}");
+        }
+
+        return $"Текст записан в буфер обмена ({text.Length} символов).";
+    }
+
+    private async Task<string> ExecuteRunCommandAsync(AgentPreparedCall prepared, CancellationToken ct)
+    {
+        var command = prepared.Command ?? "";
+        var workingDirectory = prepared.ResolvedPath!;
+        ct.ThrowIfCancellationRequested();
+
+        var startInfo = new ProcessStartInfo
+        {
+            WorkingDirectory = workingDirectory,
+            UseShellExecute = false,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true
+        };
+
+        if (OperatingSystem.IsWindows())
+        {
+            var comSpec = Environment.GetEnvironmentVariable("ComSpec");
+            startInfo.FileName = string.IsNullOrWhiteSpace(comSpec) ? "cmd.exe" : comSpec;
+            startInfo.Arguments = $"/d /s /c \"{command}\"";
+        }
+        else
+        {
+            startInfo.FileName = "/bin/bash";
+            startInfo.ArgumentList.Add("-lc");
+            startInfo.ArgumentList.Add(command);
+        }
+
+        using var process = new Process { StartInfo = startInfo };
+        try
+        {
+            if (!process.Start())
+                throw new AgentToolException("Не удалось запустить процесс команды.");
+        }
+        catch (AgentToolException)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
+        {
+            throw new AgentToolException($"Не удалось запустить команду: {ex.Message}");
+        }
+
+        try
+        {
+            process.StandardInput.Close();
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException)
+        {
+            // Поток ввода может быть уже закрыт процессом.
+        }
+
+        var stdout = new ProcessOutputCollector(MaxCommandOutputChars);
+        var stderr = new ProcessOutputCollector(MaxCommandOutputChars);
+        var stdoutTask = stdout.ReadAsync(process.StandardOutput);
+        var stderrTask = stderr.ReadAsync(process.StandardError);
+        var timedOut = false;
+
+        using (var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+        {
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(CommandTimeoutSeconds));
+            try
+            {
+                await process.WaitForExitAsync(timeoutCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                timedOut = !ct.IsCancellationRequested;
+                TryKillProcessTree(process);
+                if (ct.IsCancellationRequested)
+                    throw new OperationCanceledException(ct);
+            }
+        }
+
+        try
+        {
+            await Task.WhenAny(
+                Task.WhenAll(stdoutTask, stderrTask),
+                Task.Delay(1500)).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException or OperationCanceledException)
+        {
+            // Потоки уже закрыты после завершения процесса.
+        }
+
+        if (ct.IsCancellationRequested)
+            throw new OperationCanceledException(ct);
+
+        var exitCode = -1;
+        if (!timedOut)
+        {
+            try
+            {
+                exitCode = process.ExitCode;
+            }
+            catch (InvalidOperationException)
+            {
+                exitCode = -1;
+            }
+        }
+
+        var builder = new StringBuilder();
+        if (timedOut)
+            builder.AppendLine($"Команда прервана по таймауту ({CommandTimeoutSeconds} сек).");
+        builder.AppendLine($"exit_code: {exitCode}");
+
+        var stdoutText = stdout.GetText().TrimEnd('\r', '\n');
+        builder.AppendLine("stdout:");
+        if (stdoutText.Length > 0)
+            builder.AppendLine(stdoutText);
+        else
+            builder.AppendLine("(пусто)");
+        if (stdout.Truncated)
+            builder.AppendLine($"… (stdout обрезан до {MaxCommandOutputChars} символов)");
+
+        var stderrText = stderr.GetText().TrimEnd('\r', '\n');
+        builder.AppendLine("stderr:");
+        if (stderrText.Length > 0)
+            builder.AppendLine(stderrText);
+        else
+            builder.AppendLine("(пусто)");
+        if (stderr.Truncated)
+            builder.AppendLine($"… (stderr обрезан до {MaxCommandOutputChars} символов)");
+
+        return builder.ToString().TrimEnd();
+    }
+
+    private static void TryKillProcessTree(Process process)
+    {
+        try
+        {
+            if (!process.HasExited)
+                process.Kill(entireProcessTree: true);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException
+                                   or System.ComponentModel.Win32Exception
+                                   or NotSupportedException
+                                   or IOException)
+        {
+            try
+            {
+                process.Kill();
+            }
+            catch (Exception inner) when (inner is InvalidOperationException
+                                          or System.ComponentModel.Win32Exception
+                                          or NotSupportedException
+                                          or IOException)
+            {
+                // Процесс уже завершился.
+            }
+        }
+    }
+
+    private sealed class ProcessOutputCollector
+    {
+        private readonly object _sync = new();
+        private readonly StringBuilder _builder = new();
+        private readonly int _maxChars;
+
+        public ProcessOutputCollector(int maxChars)
+        {
+            _maxChars = maxChars;
+        }
+
+        public bool Truncated { get; private set; }
+
+        public async Task ReadAsync(StreamReader reader)
+        {
+            var buffer = new char[2048];
+            try
+            {
+                while (true)
+                {
+                    var read = await reader.ReadAsync(buffer.AsMemory(0, buffer.Length)).ConfigureAwait(false);
+                    if (read <= 0) break;
+
+                    lock (_sync)
+                    {
+                        var remaining = _maxChars - _builder.Length;
+                        if (remaining > 0)
+                        {
+                            var take = Math.Min(remaining, read);
+                            _builder.Append(buffer, 0, take);
+                            if (take < read) Truncated = true;
+                        }
+                        else
+                        {
+                            Truncated = true;
+                        }
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is IOException or ObjectDisposedException or OperationCanceledException)
+            {
+                // Поток закрыт после завершения или принудительной остановки процесса.
+            }
+        }
+
+        public string GetText()
+        {
+            lock (_sync)
+                return _builder.ToString();
+        }
+    }
+
+    private static readonly TimeSpan HtmlRegexTimeout = TimeSpan.FromSeconds(2);
+
+    private static HttpClient CreateHttpClient()
+    {
+        var handler = new HttpClientHandler
+        {
+            AllowAutoRedirect = true,
+            AutomaticDecompression = DecompressionMethods.All
+        };
+        var client = new HttpClient(handler)
+        {
+            Timeout = TimeSpan.FromSeconds(20)
+        };
+        client.DefaultRequestHeaders.TryAddWithoutValidation(
+            "User-Agent",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36");
+        client.DefaultRequestHeaders.TryAddWithoutValidation(
+            "Accept",
+            "text/html,application/xhtml+xml,application/xml;q=0.9,text/plain;q=0.8,*/*;q=0.5");
+        client.DefaultRequestHeaders.TryAddWithoutValidation("Accept-Language", "ru-RU,ru;q=0.9,en;q=0.8");
+        return client;
+    }
+
+    private async Task<string> ExecuteFetchUrlAsync(AgentPreparedCall prepared, CancellationToken ct)
+    {
+        var url = prepared.Url!;
+        var maxChars = prepared.MaxChars > 0 ? prepared.MaxChars : 12000;
+        var (body, contentType, finalUrl) = await HttpGetTextAsync(url, MaxHttpResponseBytes, ct)
+            .ConfigureAwait(false);
+
+        var mediaType = contentType.Split(';')[0].Trim();
+        var isHtml = mediaType.Contains("html", StringComparison.OrdinalIgnoreCase)
+                     || mediaType.Equals("application/xhtml+xml", StringComparison.OrdinalIgnoreCase)
+                     || (mediaType.Length == 0 && LooksLikeHtml(body));
+
+        string text;
+        if (isHtml)
+        {
+            try
+            {
+                text = HtmlToReadableText(body, finalUrl);
+            }
+            catch (RegexMatchTimeoutException)
+            {
+                throw new AgentToolException("Не удалось очистить HTML: превышен таймаут обработки страницы.");
+            }
+        }
+        else
+        {
+            text = body.Trim();
+        }
+
+        if (text.Length == 0)
+            text = "(страница не содержит читаемого текста)";
+        if (text.Length > maxChars)
+            text = text[..maxChars] + "\n… (текст сокращён)";
+
+        var builder = new StringBuilder();
+        builder.AppendLine($"URL: {finalUrl}");
+        if (!string.IsNullOrWhiteSpace(contentType))
+            builder.AppendLine($"Content-Type: {contentType}");
+        builder.AppendLine();
+        builder.Append(text);
+        return builder.ToString().TrimEnd();
+    }
+
+    private async Task<string> ExecuteWebSearchAsync(AgentPreparedCall prepared, CancellationToken ct)
+    {
+        var query = prepared.Query ?? "";
+        var maxResults = Math.Clamp(prepared.MaxResults <= 0 ? 6 : prepared.MaxResults, 1, 8);
+        var url = "https://html.duckduckgo.com/html/?q=" + Uri.EscapeDataString(query);
+        var (body, _, _) = await HttpGetTextAsync(url, MaxHttpResponseBytes, ct).ConfigureAwait(false);
+
+        List<(string Title, string Url, string Snippet)> results;
+        try
+        {
+            results = ParseDuckDuckGoResults(body, maxResults);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            throw new AgentToolException("Не удалось разобрать результаты поиска: превышен таймаут обработки.");
+        }
+
+        if (results.Count == 0)
+            return $"По запросу «{query}» результаты не найдены.";
+
+        var builder = new StringBuilder();
+        for (var i = 0; i < results.Count; i++)
+        {
+            var result = results[i];
+            builder.Append(i + 1).Append(". ").AppendLine(result.Title);
+            builder.Append("   ").AppendLine(result.Url);
+            if (!string.IsNullOrWhiteSpace(result.Snippet))
+                builder.Append("   ").AppendLine(result.Snippet);
+            if (i < results.Count - 1)
+                builder.AppendLine();
+        }
+
+        return builder.ToString().TrimEnd();
+    }
+
+    private static async Task<(string Body, string ContentType, string FinalUrl)> HttpGetTextAsync(
+        string url,
+        int maxBytes,
+        CancellationToken ct)
+    {
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            using var response = await SharedHttpClient
+                .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct)
+                .ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new AgentToolException(
+                    $"HTTP-запрос вернул ошибку {(int)response.StatusCode} ({response.ReasonPhrase}).");
+            }
+
+            var contentType = response.Content.Headers.ContentType?.ToString() ?? "";
+            var charset = response.Content.Headers.ContentType?.CharSet;
+            await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+            var bytes = await ReadLimitedBytesAsync(stream, maxBytes, ct).ConfigureAwait(false);
+            var body = DecodeHttpBody(bytes, charset);
+            var finalUrl = response.RequestMessage?.RequestUri?.ToString() ?? url;
+            return (body, contentType, finalUrl);
+        }
+        catch (AgentToolException)
+        {
+            throw;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (TaskCanceledException)
+        {
+            throw new AgentToolException($"Превышен таймаут загрузки: {url}");
+        }
+        catch (HttpRequestException ex)
+        {
+            throw new AgentToolException($"Не удалось загрузить {url}: {ex.Message}");
+        }
+        catch (IOException ex)
+        {
+            throw new AgentToolException($"Ошибка чтения ответа {url}: {ex.Message}");
+        }
+    }
+
+    private static async Task<byte[]> ReadLimitedBytesAsync(Stream stream, int maxBytes, CancellationToken ct)
+    {
+        using var memory = new MemoryStream();
+        var buffer = new byte[8192];
+        var total = 0;
+        while (total < maxBytes)
+        {
+            var read = await stream
+                .ReadAsync(buffer.AsMemory(0, Math.Min(buffer.Length, maxBytes - total)), ct)
+                .ConfigureAwait(false);
+            if (read <= 0) break;
+            memory.Write(buffer, 0, read);
+            total += read;
+        }
+
+        return memory.ToArray();
+    }
+
+    private static string DecodeHttpBody(byte[] bytes, string? charset)
+    {
+        if (!string.IsNullOrWhiteSpace(charset))
+        {
+            var name = charset.Trim().Trim('"');
+            try
+            {
+                return Encoding.GetEncoding(name).GetString(bytes);
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException)
+            {
+                // Неизвестная кодировка — используем автоопределение.
+            }
+        }
+
+        var decoded = Attachment.DecodeText(bytes);
+        return decoded ?? Encoding.UTF8.GetString(bytes);
+    }
+
+    private static bool LooksLikeHtml(string body)
+    {
+        var trimmed = body.TrimStart();
+        return trimmed.StartsWith("<!doctype html", StringComparison.OrdinalIgnoreCase)
+               || trimmed.StartsWith("<html", StringComparison.OrdinalIgnoreCase)
+               || trimmed.StartsWith("<head", StringComparison.OrdinalIgnoreCase)
+               || trimmed.StartsWith("<body", StringComparison.OrdinalIgnoreCase)
+               || trimmed.StartsWith("<div", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string HtmlToReadableText(string html, string? baseUrl)
+    {
+        if (string.IsNullOrWhiteSpace(html)) return "";
+
+        var text = Regex.Replace(html, "<!--.*?-->", " ", RegexOptions.Singleline, HtmlRegexTimeout);
+        text = Regex.Replace(
+            text,
+            @"<(script|style|noscript|svg|template|head)\b[^>]*>.*?</\1\s*>",
+            " ",
+            RegexOptions.IgnoreCase | RegexOptions.Singleline,
+            HtmlRegexTimeout);
+
+        text = Regex.Replace(
+            text,
+            @"<a\b(?<attrs>[^>]*)>(?<text>.*?)</a>",
+            match =>
+            {
+                var inner = CleanHtmlFragment(match.Groups["text"].Value);
+                if (inner.Length == 0) return "";
+                var attrs = match.Groups["attrs"].Value;
+                var hrefMatch = Regex.Match(
+                    attrs,
+                    @"href\s*=\s*(?:""(?<u>[^""]*)""|'(?<u>[^']*)'|(?<u>[^\s>]+))",
+                    RegexOptions.IgnoreCase,
+                    HtmlRegexTimeout);
+                if (!hrefMatch.Success) return inner;
+
+                var href = WebUtility.HtmlDecode(hrefMatch.Groups["u"].Value).Trim();
+                if (href.Length == 0
+                    || href.StartsWith('#')
+                    || href.StartsWith("javascript:", StringComparison.OrdinalIgnoreCase))
+                {
+                    return inner;
+                }
+
+                return $"[{inner}]({ResolveRelativeUrl(href, baseUrl)})";
+            },
+            RegexOptions.IgnoreCase | RegexOptions.Singleline,
+            HtmlRegexTimeout);
+
+        text = Regex.Replace(
+            text,
+            @"<h[1-6]\b[^>]*>(.*?)</h[1-6]\s*>",
+            match => "\n\n" + CleanHtmlFragment(match.Groups[1].Value) + "\n\n",
+            RegexOptions.IgnoreCase | RegexOptions.Singleline,
+            HtmlRegexTimeout);
+        text = Regex.Replace(text, @"<li\b[^>]*>", "\n- ", RegexOptions.IgnoreCase, HtmlRegexTimeout);
+        text = Regex.Replace(text, @"</li\s*>", "\n", RegexOptions.IgnoreCase, HtmlRegexTimeout);
+        text = Regex.Replace(text, @"<br\s*/?>", "\n", RegexOptions.IgnoreCase, HtmlRegexTimeout);
+        text = Regex.Replace(
+            text,
+            @"</?(?:p|div|section|article|header|footer|main|aside|nav|tr|table|ul|ol|pre|blockquote|figure|figcaption|form|fieldset)\b[^>]*>",
+            "\n",
+            RegexOptions.IgnoreCase,
+            HtmlRegexTimeout);
+        text = Regex.Replace(text, @"</?(?:td|th)\b[^>]*>", " | ", RegexOptions.IgnoreCase, HtmlRegexTimeout);
+        text = Regex.Replace(text, @"<[^>]+>", " ", RegexOptions.Singleline, HtmlRegexTimeout);
+        text = WebUtility.HtmlDecode(text);
+
+        var lines = text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+        var output = new List<string>();
+        var pendingBlank = false;
+        foreach (var rawLine in lines)
+        {
+            var line = Regex.Replace(rawLine, @"[ \t\f\v\u00A0]+", " ").Trim();
+            if (line.Length == 0)
+            {
+                if (output.Count > 0) pendingBlank = true;
+                continue;
+            }
+
+            if (pendingBlank && output.Count > 0)
+                output.Add("");
+            pendingBlank = false;
+            output.Add(line);
+        }
+
+        return string.Join("\n", output).Trim();
+    }
+
+    private static string ResolveRelativeUrl(string href, string? baseUrl)
+    {
+        if (href.StartsWith("//", StringComparison.Ordinal))
+            return "https:" + href;
+        if (Uri.TryCreate(href, UriKind.Absolute, out _))
+            return href;
+        if (!string.IsNullOrWhiteSpace(baseUrl)
+            && Uri.TryCreate(baseUrl, UriKind.Absolute, out var baseUri)
+            && Uri.TryCreate(baseUri, href, out var resolved))
+        {
+            return resolved.ToString();
+        }
+
+        return href;
+    }
+
+    private static string CleanHtmlFragment(string html)
+    {
+        var withoutTags = Regex.Replace(
+            html,
+            @"<[^>]+>",
+            " ",
+            RegexOptions.Singleline,
+            HtmlRegexTimeout);
+        var decoded = WebUtility.HtmlDecode(withoutTags);
+        return Regex.Replace(decoded, @"\s+", " ", RegexOptions.None, HtmlRegexTimeout).Trim();
+    }
+
+    private static List<(string Title, string Url, string Snippet)> ParseDuckDuckGoResults(
+        string html,
+        int maxResults)
+    {
+        var results = new List<(string Title, string Url, string Snippet)>();
+        var snippets = new List<(int Index, string Text)>();
+
+        foreach (Match match in Regex.Matches(
+                     html,
+                     @"<(?:a|div|td|span)\b[^>]*class\s*=\s*(?:""[^""]*result__snippet[^""]*""|'[^']*result__snippet[^']*')[^>]*>.*?</(?:a|div|td|span)>",
+                     RegexOptions.IgnoreCase | RegexOptions.Singleline,
+                     HtmlRegexTimeout))
+        {
+            var openEnd = match.Value.IndexOf('>');
+            var closeStart = match.Value.LastIndexOf("</", StringComparison.Ordinal);
+            if (openEnd < 0 || closeStart <= openEnd) continue;
+            var inner = match.Value[(openEnd + 1)..closeStart];
+            var snippet = CleanHtmlFragment(inner);
+            if (snippet.Length > 0)
+                snippets.Add((match.Index, snippet));
+        }
+
+        var snippetIndex = 0;
+        foreach (Match match in Regex.Matches(
+                     html,
+                     @"<a\b(?<attrs>[^>]*)>(?<text>.*?)</a>",
+                     RegexOptions.IgnoreCase | RegexOptions.Singleline,
+                     HtmlRegexTimeout))
+        {
+            var attrs = match.Groups["attrs"].Value;
+            if (attrs.IndexOf("result__a", StringComparison.OrdinalIgnoreCase) < 0) continue;
+
+            var hrefMatch = Regex.Match(
+                attrs,
+                @"href\s*=\s*(?:""(?<u>[^""]*)""|'(?<u>[^']*)'|(?<u>[^\s>]+))",
+                RegexOptions.IgnoreCase,
+                HtmlRegexTimeout);
+            if (!hrefMatch.Success) continue;
+
+            var url = ResolveDuckDuckGoUrl(hrefMatch.Groups["u"].Value);
+            if (string.IsNullOrWhiteSpace(url)) continue;
+
+            var title = CleanHtmlFragment(match.Groups["text"].Value);
+            if (title.Length == 0) title = url;
+
+            while (snippetIndex < snippets.Count && snippets[snippetIndex].Index < match.Index)
+                snippetIndex++;
+
+            var snippetText = "";
+            if (snippetIndex < snippets.Count)
+            {
+                snippetText = snippets[snippetIndex].Text;
+                snippetIndex++;
+            }
+
+            if (snippetText.Length > 300)
+                snippetText = snippetText[..299] + "…";
+
+            results.Add((title, url, snippetText));
+            if (results.Count >= maxResults) break;
+        }
+
+        return results;
+    }
+
+    private static string ResolveDuckDuckGoUrl(string href)
+    {
+        var value = WebUtility.HtmlDecode(href).Trim();
+        if (value.Length == 0) return "";
+        if (value.StartsWith("//", StringComparison.Ordinal))
+            value = "https:" + value;
+
+        if (Uri.TryCreate(value, UriKind.Absolute, out var uri)
+            && uri.Host.EndsWith("duckduckgo.com", StringComparison.OrdinalIgnoreCase)
+            && uri.AbsolutePath.StartsWith("/l/", StringComparison.OrdinalIgnoreCase))
+        {
+            var query = uri.Query.TrimStart('?');
+            foreach (var pair in query.Split('&', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var eq = pair.IndexOf('=');
+                if (eq <= 0) continue;
+                if (!pair[..eq].Equals("uddg", StringComparison.OrdinalIgnoreCase)) continue;
+
+                var raw = pair[(eq + 1)..];
+                try
+                {
+                    var decoded = Uri.UnescapeDataString(raw.Replace("+", "%20"));
+                    if (decoded.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+                        || decoded.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return decoded;
+                    }
+                }
+                catch (Exception ex) when (ex is UriFormatException or ArgumentException)
+                {
+                    // Некорректная ссылка редиректа — вернём исходный адрес.
+                }
+            }
+        }
+
+        return value;
     }
 
     private string ExecuteReadSkill(AgentPreparedCall prepared)

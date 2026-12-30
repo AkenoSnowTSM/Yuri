@@ -39,15 +39,17 @@ public static class AgentToolCatalog
             """),
         new(
             AgentToolNames.SearchText,
-            "Ищет подстроку в текстовых файлах разрешённой директории.",
+            "Ищет подстроку или регулярное выражение в текстовых файлах разрешённой директории и показывает номер строки с контекстом.",
             """
             {
               "type": "object",
               "properties": {
-                "query": { "type": "string", "description": "Искомая строка." },
+                "query": { "type": "string", "description": "Искомая строка или регулярное выражение." },
                 "path": { "type": "string", "description": "Директория или файл для поиска." },
                 "glob": { "type": "string", "description": "Маска файлов, например *.cs." },
+                "use_regex": { "type": "boolean", "description": "Использовать регулярное выражение." },
                 "case_sensitive": { "type": "boolean", "description": "Учитывать регистр." },
+                "context": { "type": "integer", "description": "Количество строк контекста вокруг совпадения (0–5, по умолчанию 1)." },
                 "max_results": { "type": "integer", "description": "Максимум совпадений (по умолчанию 100)." }
               },
               "required": ["query"]
@@ -212,6 +214,81 @@ public static class AgentToolCatalog
               },
               "required": ["path"]
             }
+            """),
+        new(
+            AgentToolNames.FindFiles,
+            "Рекурсивно ищет файлы и папки в разрешённой директории по имени или glob-маске с учётом исключений.",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "pattern": { "type": "string", "description": "Имя, подстрока или glob-маска, например *.cs, **/*Settings*, *.json." },
+                "path": { "type": "string", "description": "Директория для поиска. Если не указана — первая разрешённая директория." },
+                "kind": { "type": "string", "enum": ["all", "files", "directories"], "description": "Что искать: all, files или directories." },
+                "max_results": { "type": "integer", "description": "Максимум результатов (по умолчанию 100, до 500)." }
+              },
+              "required": ["pattern"]
+            }
+            """),
+        new(
+            AgentToolNames.RunCommand,
+            "Выполняет консольную команду в разрешённой рабочей директории и возвращает exit_code, stdout и stderr.",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "command": { "type": "string", "description": "Команда для выполнения в cmd.exe /c." },
+                "working_directory": { "type": "string", "description": "Рабочая директория из списка разрешённых папок. Если не указана — первая разрешённая директория." }
+              },
+              "required": ["command"]
+            }
+            """),
+        new(
+            AgentToolNames.FetchUrl,
+            "Загружает веб-страницу по HTTP GET и возвращает читаемый текст (HTML очищается от скриптов, стилей и тегов).",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "url": { "type": "string", "description": "Абсолютный http:// или https:// URL." },
+                "max_chars": { "type": "integer", "description": "Максимальная длина текста (по умолчанию 12000)." }
+              },
+              "required": ["url"]
+            }
+            """),
+        new(
+            AgentToolNames.WebSearch,
+            "Ищет информацию в интернете через публичный HTML-интерфейс DuckDuckGo и возвращает заголовки, URL и сниппеты.",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "query": { "type": "string", "description": "Поисковый запрос." },
+                "max_results": { "type": "integer", "description": "Количество результатов (1–8, по умолчанию 6)." }
+              },
+              "required": ["query"]
+            }
+            """),
+        new(
+            AgentToolNames.ReadClipboard,
+            "Читает текст из системного буфера обмена.",
+            """
+            {
+              "type": "object",
+              "properties": {}
+            }
+            """),
+        new(
+            AgentToolNames.WriteClipboard,
+            "Записывает текст в системный буфер обмена.",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "text": { "type": "string", "description": "Текст для записи в буфер обмена." }
+              },
+              "required": ["text"]
+            }
             """)
     };
 
@@ -230,6 +307,8 @@ public static class AgentToolCatalog
         builder.AppendLine("- Если инструмент вернул ошибку или пользователь отклонил действие, учти это и продолжи решение.");
         builder.AppendLine("- Не выдумывай содержимое файлов: проверяй его через read_file и search_text.");
         builder.AppendLine("- Для изображений используй read_image, для архивов — list_archive, extract_archive и create_archive.");
+        builder.AppendLine("- Для поиска файлов используй find_files, для точного поиска по коду — search_text (с use_regex при необходимости).");
+        builder.AppendLine("- Для документации используй web_search и fetch_url, для команд — run_command, для обмена текстом — read_clipboard и write_clipboard.");
         builder.AppendLine();
         builder.AppendLine("## Доступные навыки");
         builder.AppendLine("Полную инструкцию навыка можно загрузить инструментом read_skill по его id.");
@@ -290,6 +369,12 @@ public static class AgentPolicy
             AgentToolNames.ExtractArchive => "Распаковка архива",
             AgentToolNames.CreateArchive => "Создание архива",
             AgentToolNames.ReadImage => "Просмотр изображения",
+            AgentToolNames.FindFiles => "Поиск файлов",
+            AgentToolNames.RunCommand => "Выполнение команды",
+            AgentToolNames.FetchUrl => "Загрузка веб-страницы",
+            AgentToolNames.WebSearch => "Поиск в интернете",
+            AgentToolNames.ReadClipboard => "Чтение буфера обмена",
+            AgentToolNames.WriteClipboard => "Запись в буфер обмена",
             _ => toolName
         };
     }

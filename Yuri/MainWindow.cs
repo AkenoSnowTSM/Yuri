@@ -1244,6 +1244,25 @@ public class MainWindow : Window
         }
     }
 
+    private string? ReadClipboardText()
+    {
+        return Dispatcher.UIThread.InvokeAsync(async () =>
+        {
+            var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
+            return clipboard is null ? null : await clipboard.TryGetTextAsync();
+        }).GetAwaiter().GetResult();
+    }
+
+    private void WriteClipboardText(string text)
+    {
+        Dispatcher.UIThread.InvokeAsync(async () =>
+        {
+            var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
+            if (clipboard is not null)
+                await clipboard.SetTextAsync(text);
+        }).GetAwaiter().GetResult();
+    }
+
     private void InsertTextAtCaret(string text)
     {
         var current = _input.Text ?? "";
@@ -1623,7 +1642,9 @@ public class MainWindow : Window
         var executor = new AgentToolExecutor(
             _settings.Agent,
             chat,
-            supportsVision: activeProfile?.SupportsVision ?? true);
+            supportsVision: activeProfile?.SupportsVision ?? true,
+            clipboardReader: ReadClipboardText,
+            clipboardWriter: WriteClipboardText);
         var skills = SkillService.GetEnabledSkills(chat, _settings.Agent);
         var systemPromptSuffix = AgentToolCatalog.BuildSystemPromptSuffix(skills);
         var tools = AgentToolCatalog.GetDefinitionsForAgent();

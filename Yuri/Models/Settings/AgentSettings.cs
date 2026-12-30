@@ -6,7 +6,7 @@ namespace Yuri.Models.Settings;
 
 public class AgentSettings
 {
-    public const int CurrentPolicyVersion = 2;
+    public const int CurrentPolicyVersion = 3;
 
     public int PolicyVersion { get; set; } = 1;
 
@@ -20,7 +20,10 @@ public class AgentSettings
     /// <summary>
     /// Инструменты, которые в режиме автопилота всё равно требуют подтверждения.
     /// </summary>
-    public List<string> AutopilotConfirmTools { get; set; } = new();
+    public List<string> AutopilotConfirmTools { get; set; } = new()
+    {
+        AgentToolNames.RunCommand
+    };
 
     public List<string> AllowedDirectories { get; set; } = new();
     public List<string> IncludePatterns { get; set; } = new();
