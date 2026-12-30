@@ -6,6 +6,7 @@ using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Styling;
+using Yuri.Controls;
 using Yuri.Models;
 using Yuri.Services;
 
@@ -30,16 +31,22 @@ public class MainWindow : Window
     private const string InputPlaceholder = "Введите сообщение...";
     private const string SendButtonText = "Отправить";
     private const string StopButtonText = "Стоп";
+    private const string DefaultChatTitle = "Новый чат";
+    private const int MaxChatTitleLength = 30;
 
     private readonly IChatTransport _transport;
-    private readonly List<Message> _history = new();
+    private readonly List<ChatSession> _chats = new();
+    private ChatSession _activeChat = null!;
     private CancellationTokenSource? _cts;
 
+    private ChatHistoryPanel _historyPanel = null!;
     private StackPanel _messages = null!;
     private TextBox _input = null!;
     private Button _send = null!;
     private Button _stop = null!;
     private ScrollViewer _scroll = null!;
+    private Button _historyToggle = null!;
+    private TextBlock _chatTitle = null!;
 
     public MainWindow() : this(new EchoTransport())
     {
@@ -49,10 +56,17 @@ public class MainWindow : Window
     {
         _transport = transport;
 
+        var initialChat = new ChatSession { Title = DefaultChatTitle };
+        _chats.Add(initialChat);
+        _activeChat = initialChat;
+
         ConfigureWindow();
         Content = BuildUi();
         AddHandler(PointerPressedEvent, OnWindowPointerPressed, RoutingStrategies.Tunnel);
         AddFocusStyle();
+
+        RefreshHistoryPanel();
+        ShowChat(_activeChat);
     }
 
     private void ConfigureWindow()
@@ -76,19 +90,77 @@ public class MainWindow : Window
 
     private Control BuildUi()
     {
-        var messagesView = BuildMessagesView();
-        var composer = BuildComposer();
+        _historyPanel = BuildHistoryPanel();
+        var chatArea = BuildChatArea();
 
         var root = new Grid
         {
-            RowDefinitions = new RowDefinitions("*,Auto")
+            ColumnDefinitions = new ColumnDefinitions("Auto,*")
         };
-        Grid.SetRow(messagesView, 0);
-        Grid.SetRow(composer, 1);
-        root.Children.Add(messagesView);
-        root.Children.Add(composer);
+        Grid.SetColumn(_historyPanel, 0);
+        Grid.SetColumn(chatArea, 1);
+        root.Children.Add(_historyPanel);
+        root.Children.Add(chatArea);
 
         return root;
+    }
+
+    private ChatHistoryPanel BuildHistoryPanel()
+    {
+        var panel = new ChatHistoryPanel();
+        panel.ChatSelected += OnChatSelected;
+        panel.CreateChatRequested += OnCreateChatRequested;
+        panel.DeleteChatRequested += OnDeleteChatRequested;
+        panel.PinToggleRequested += OnPinToggleRequested;
+        panel.CloseRequested += OnHistoryCloseRequested;
+        return panel;
+    }
+
+    private Control BuildChatArea()
+    {
+        var topBar = BuildTopBar();
+        var messagesView = BuildMessagesView();
+        var composer = BuildComposer();
+
+        var chatArea = new Grid
+        {
+            RowDefinitions = new RowDefinitions("Auto,*,Auto")
+        };
+        Grid.SetRow(topBar, 0);
+        Grid.SetRow(messagesView, 1);
+        Grid.SetRow(composer, 2);
+        chatArea.Children.Add(topBar);
+        chatArea.Children.Add(messagesView);
+        chatArea.Children.Add(composer);
+
+        return chatArea;
+    }
+
+    private Control BuildTopBar()
+    {
+        _historyToggle = new Button { Content = "☰ История" };
+        ToolTip.SetTip(_historyToggle, "Свернуть или развернуть панель истории");
+        _historyToggle.Click += OnHistoryToggleClicked;
+
+        _chatTitle = new TextBlock
+        {
+            VerticalAlignment = VerticalAlignment.Center,
+            FontWeight = FontWeight.SemiBold,
+            TextTrimming = TextTrimming.CharacterEllipsis
+        };
+
+        var bar = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,*"),
+            ColumnSpacing = 8,
+            Margin = new Thickness(12, 8, 12, 0)
+        };
+        Grid.SetColumn(_historyToggle, 0);
+        Grid.SetColumn(_chatTitle, 1);
+        bar.Children.Add(_historyToggle);
+        bar.Children.Add(_chatTitle);
+
+        return bar;
     }
 
     private ScrollViewer BuildMessagesView()
@@ -168,6 +240,7 @@ public class MainWindow : Window
         var text = _input.Text?.Trim();
         if (string.IsNullOrEmpty(text)) return;
 
+        var chat = _activeChat;
         _input.Text = "";
         var cts = new CancellationTokenSource();
         _cts = cts;
@@ -175,13 +248,15 @@ public class MainWindow : Window
 
         try
         {
-            var userMessage = AddMessage(MessageRole.User, text);
+            UpdateChatTitleFromMessage(chat, text);
+
+            var userMessage = AddMessage(chat, MessageRole.User, text);
             AppendBubble(userMessage);
 
-            var assistantMessage = AddMessage(MessageRole.Assistant, "");
+            var assistantMessage = AddMessage(chat, MessageRole.Assistant, "");
             var bubble = AppendBubble(assistantMessage);
 
-            await StreamResponseAsync(assistantMessage, bubble, cts.Token);
+            await StreamResponseAsync(chat, assistantMessage, bubble, cts.Token);
         }
         catch (OperationCanceledException)
         {
@@ -189,27 +264,49 @@ public class MainWindow : Window
         }
         finally
         {
-            SetStreaming(false);
             cts.Dispose();
             if (ReferenceEquals(_cts, cts))
+            {
                 _cts = null;
+                SetStreaming(false);
+            }
         }
     }
 
-    private Message AddMessage(MessageRole role, string content)
+    private Message AddMessage(ChatSession chat, MessageRole role, string content)
     {
         var message = new Message { Role = role, Content = content };
-        _history.Add(message);
+        chat.Messages.Add(message);
         return message;
     }
 
-    private async Task StreamResponseAsync(Message assistantMessage, SelectableTextBlock bubble, CancellationToken ct)
+    private async Task StreamResponseAsync(
+        ChatSession chat,
+        Message assistantMessage,
+        SelectableTextBlock bubble,
+        CancellationToken ct)
     {
-        await foreach (var chunk in _transport.SendAsync(_history, ct))
+        await foreach (var chunk in _transport.SendAsync(chat.Messages, ct))
         {
             assistantMessage.Content += chunk;
             bubble.Text = assistantMessage.Content;
         }
+    }
+
+    private void UpdateChatTitleFromMessage(ChatSession chat, string text)
+    {
+        if (chat.Title != DefaultChatTitle) return;
+
+        var title = text.ReplaceLineEndings(" ").Trim();
+        if (title.Length == 0) return;
+
+        chat.Title = title.Length <= MaxChatTitleLength
+            ? title
+            : $"{title[..MaxChatTitleLength]}…";
+
+        RefreshHistoryPanel();
+        if (ReferenceEquals(chat, _activeChat))
+            _chatTitle.Text = chat.Title;
     }
 
     private void SetStreaming(bool isStreaming)
@@ -221,6 +318,110 @@ public class MainWindow : Window
     private void CancelCurrentRequest()
     {
         _cts?.Cancel();
+    }
+
+    private void OnHistoryToggleClicked(object? sender, RoutedEventArgs e)
+    {
+        if (!_historyPanel.IsVisible)
+        {
+            OpenHistoryPanel();
+            return;
+        }
+
+        if (_historyPanel.IsCollapsed)
+            _historyPanel.Expand();
+        else
+            _historyPanel.Collapse();
+    }
+
+    private void OnHistoryCloseRequested()
+    {
+        CloseHistoryPanel();
+    }
+
+    private void CloseHistoryPanel()
+    {
+        _historyPanel.IsVisible = false;
+    }
+
+    private void OpenHistoryPanel()
+    {
+        _historyPanel.IsVisible = true;
+        _historyPanel.Expand();
+    }
+
+    private void OnChatSelected(ChatSession chat)
+    {
+        if (ReferenceEquals(chat, _activeChat)) return;
+
+        CancelCurrentRequest();
+        _activeChat = chat;
+        RefreshHistoryPanel();
+        ShowChat(chat);
+    }
+
+    private void OnCreateChatRequested()
+    {
+        CancelCurrentRequest();
+
+        var chat = new ChatSession { Title = DefaultChatTitle };
+        _chats.Insert(0, chat);
+        _activeChat = chat;
+
+        RefreshHistoryPanel();
+        ShowChat(chat);
+        _input.Focus();
+    }
+
+    private void OnDeleteChatRequested(ChatSession chat)
+    {
+        if (!_chats.Contains(chat)) return;
+
+        var deletingActiveChat = ReferenceEquals(chat, _activeChat);
+        if (deletingActiveChat)
+            CancelCurrentRequest();
+
+        _chats.Remove(chat);
+
+        if (_chats.Count == 0)
+        {
+            var newChat = new ChatSession { Title = DefaultChatTitle };
+            _chats.Add(newChat);
+            _activeChat = newChat;
+            RefreshHistoryPanel();
+            ShowChat(newChat);
+            return;
+        }
+
+        if (deletingActiveChat)
+            _activeChat = _chats.OrderByDescending(c => c.IsPinned).First();
+
+        RefreshHistoryPanel();
+
+        if (deletingActiveChat)
+            ShowChat(_activeChat);
+    }
+
+    private void OnPinToggleRequested(ChatSession chat)
+    {
+        chat.IsPinned = !chat.IsPinned;
+        RefreshHistoryPanel();
+    }
+
+    private void RefreshHistoryPanel()
+    {
+        _historyPanel.SetChats(_chats, _activeChat);
+    }
+
+    private void ShowChat(ChatSession chat)
+    {
+        _messages.Children.Clear();
+
+        foreach (var message in chat.Messages)
+            AppendBubble(message, scrollToEnd: false);
+
+        _scroll.ScrollToEnd();
+        _chatTitle.Text = chat.Title;
     }
 
     private void OnWindowPointerPressed(object? sender, PointerPressedEventArgs e)
@@ -239,7 +440,7 @@ public class MainWindow : Window
             block.ClearSelection();
     }
 
-    private SelectableTextBlock AppendBubble(Message message)
+    private SelectableTextBlock AppendBubble(Message message, bool scrollToEnd = true)
     {
         var textBlock = new SelectableTextBlock
         {
@@ -261,7 +462,8 @@ public class MainWindow : Window
         };
 
         _messages.Children.Add(bubble);
-        _scroll.ScrollToEnd();
+        if (scrollToEnd)
+            _scroll.ScrollToEnd();
         return textBlock;
     }
 }
