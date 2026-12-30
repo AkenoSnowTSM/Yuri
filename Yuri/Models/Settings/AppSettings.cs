@@ -6,13 +6,15 @@ public class AppSettings
 
     public int Version { get; set; } = CurrentVersion;
     public LlmSettings Llm { get; set; } = new();
+    public AgentSettings Agent { get; set; } = new();
 
     public AppSettings Clone()
     {
         return new AppSettings
         {
             Version = Version,
-            Llm = Llm.Clone()
+            Llm = Llm.Clone(),
+            Agent = Agent.Clone()
         };
     }
 }

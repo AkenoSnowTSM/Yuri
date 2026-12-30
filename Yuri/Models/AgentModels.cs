@@ -1,0 +1,90 @@
+using System.Collections.Generic;
+
+namespace Yuri.Models;
+
+public enum AgentMode
+{
+    Chat,
+    Agent
+}
+
+public enum AgentConfirmationMode
+{
+    Manual,
+    Autopilot
+}
+
+public enum AgentToolStatus
+{
+    Pending,
+    Running,
+    Completed,
+    Rejected,
+    Failed,
+    Cancelled
+}
+
+public static class AgentToolNames
+{
+    public const string ListFiles = "list_files";
+    public const string ReadFile = "read_file";
+    public const string SearchText = "search_text";
+    public const string ReadSkill = "read_skill";
+    public const string WriteFile = "write_file";
+    public const string EditFile = "edit_file";
+    public const string DeleteFile = "delete_file";
+
+    public static readonly string[] All =
+    {
+        ListFiles,
+        ReadFile,
+        SearchText,
+        ReadSkill,
+        WriteFile,
+        EditFile,
+        DeleteFile
+    };
+
+    public static readonly string[] SafeDefault =
+    {
+        ListFiles,
+        ReadFile,
+        SearchText,
+        ReadSkill
+    };
+}
+
+public class AgentToolStep
+{
+    public string Id { get; set; } = "";
+    public int Round { get; set; }
+    public string Name { get; set; } = "";
+    public string Arguments { get; set; } = "";
+    public string Result { get; set; } = "";
+    public AgentToolStatus Status { get; set; } = AgentToolStatus.Pending;
+    public string Summary { get; set; } = "";
+    public string? TargetPath { get; set; }
+    public string? Diff { get; set; }
+    public int AddedLines { get; set; }
+    public int RemovedLines { get; set; }
+    public long DurationMs { get; set; }
+
+    public AgentToolStep Clone()
+    {
+        return new AgentToolStep
+        {
+            Id = Id,
+            Round = Round,
+            Name = Name,
+            Arguments = Arguments,
+            Result = Result,
+            Status = Status,
+            Summary = Summary,
+            TargetPath = TargetPath,
+            Diff = Diff,
+            AddedLines = AddedLines,
+            RemovedLines = RemovedLines,
+            DurationMs = DurationMs
+        };
+    }
+}

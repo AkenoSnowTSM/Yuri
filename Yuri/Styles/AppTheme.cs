@@ -23,6 +23,11 @@ public static class AppTheme
     public static readonly IBrush SeparatorBrush = CreateBrush("#4C4C56");
     public static readonly IBrush ErrorBrush = CreateBrush("#E57373");
     public static readonly IBrush ErrorBubbleBackground = CreateBrush("#3A2A2E");
+    public static readonly IBrush DiffAddedBrush = CreateBrush("#8ED8A8");
+    public static readonly IBrush DiffAddedBackground = CreateBrush("#24382C");
+    public static readonly IBrush DiffRemovedBrush = CreateBrush("#F08E98");
+    public static readonly IBrush DiffRemovedBackground = CreateBrush("#402A2E");
+    public static readonly IBrush ConfirmationBackground = CreateBrush("#26262D");
     public static readonly IBrush UserBubbleBackground = AccentBrush;
     public static readonly IBrush AssistantBubbleBackground = SurfaceElevated;
     public static readonly IBrush CodeBlockBackground = CreateBrush("#1B1B21");

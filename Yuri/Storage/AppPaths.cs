@@ -17,6 +17,8 @@ public static class AppPaths
 
     public static string SettingsPath => Path.Combine(DataDirectory, "settings.json");
 
+    public static string SkillsDirectory => Path.Combine(AppDataDirectory, "Skills");
+
     public static string LegacyDatabasePath => Path.Combine(AppDataDirectory, "yuriai.db");
 
     public static string LegacySettingsPath => Path.Combine(AppDataDirectory, "settings.json");

@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using Yuri.Models;
 using Yuri.Models.Settings;
 
 namespace Yuri.Storage;
@@ -79,5 +80,39 @@ public sealed class SettingsStore
         {
             settings.Llm.ActiveModelProfileId = settings.Llm.Models[0].Id;
         }
+
+        settings.Agent ??= new AgentSettings();
+        settings.Agent.ManualAutoApproveTools ??= AgentToolNames.SafeDefault.ToList();
+        settings.Agent.AutopilotConfirmTools ??= new();
+        settings.Agent.AllowedDirectories ??= new();
+        settings.Agent.IncludePatterns ??= new();
+        settings.Agent.ExcludePatterns ??= new()
+        {
+            ".git",
+            "bin",
+            "obj",
+            "node_modules",
+            ".env"
+        };
+        settings.Agent.DefaultSkillIds ??= new();
+
+        settings.Agent.AllowedDirectories = settings.Agent.AllowedDirectories
+            .Where(path => !string.IsNullOrWhiteSpace(path))
+            .Select(path => path.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        settings.Agent.IncludePatterns = settings.Agent.IncludePatterns
+            .Where(pattern => !string.IsNullOrWhiteSpace(pattern))
+            .Select(pattern => pattern.Trim())
+            .ToList();
+        settings.Agent.ExcludePatterns = settings.Agent.ExcludePatterns
+            .Where(pattern => !string.IsNullOrWhiteSpace(pattern))
+            .Select(pattern => pattern.Trim())
+            .ToList();
+        settings.Agent.DefaultSkillIds = settings.Agent.DefaultSkillIds
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .Select(id => id.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
     }
 }

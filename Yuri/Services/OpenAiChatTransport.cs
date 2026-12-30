@@ -33,8 +33,15 @@ public sealed class OpenAiChatTransport : IChatTransport
         _settingsProvider = settingsProvider;
     }
 
-    public async IAsyncEnumerable<ChatStreamChunk> SendAsync(
+    public IAsyncEnumerable<ChatStreamChunk> SendAsync(
         IReadOnlyList<Message> history,
+        CancellationToken ct = default)
+    {
+        return SendAgentAsync(new ChatRequest(history), ct);
+    }
+
+    public async IAsyncEnumerable<ChatStreamChunk> SendAgentAsync(
+        ChatRequest request,
         [EnumeratorCancellation] CancellationToken ct = default)
     {
         var settings = _settingsProvider();
@@ -50,23 +57,23 @@ public sealed class OpenAiChatTransport : IChatTransport
             throw new ChatTransportException("Model ID не задан. Откройте Настройки → API и модели.");
 
         var uri = BuildCompletionsUri(settings.BaseUrl);
-        var payload = BuildRequestBody(profile, history);
+        var payload = BuildRequestBody(profile, request);
 
-        using var request = new HttpRequestMessage(HttpMethod.Post, uri)
+        using var requestMessage = new HttpRequestMessage(HttpMethod.Post, uri)
         {
             Content = new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json")
         };
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", settings.ApiKey.Trim());
-        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
+        requestMessage.Headers.Authorization = new AuthenticationHeaderValue("Bearer", settings.ApiKey.Trim());
+        requestMessage.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
 
-        using var response = await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct)
+        using var response = await Http.SendAsync(requestMessage, HttpCompletionOption.ResponseHeadersRead, ct)
             .ConfigureAwait(false);
 
         if (!response.IsSuccessStatusCode)
         {
             var statusCode = (int)response.StatusCode;
             var errorBody = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            var hasImages = history.Any(AttachmentService.HasImages);
+            var hasImages = request.History.Any(AttachmentService.HasImages);
             if (hasImages && AttachmentService.IsVisionUnsupportedError(statusCode, errorBody))
             {
                 throw new ChatTransportException(
@@ -81,6 +88,7 @@ public sealed class OpenAiChatTransport : IChatTransport
 
         await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
         using var reader = new StreamReader(stream, Encoding.UTF8);
+        var toolAccumulators = new SortedDictionary<int, ToolCallAccumulator>();
 
         while (true)
         {
@@ -96,11 +104,57 @@ public sealed class OpenAiChatTransport : IChatTransport
             if (data == "[DONE]") break;
 
             var delta = TryExtractDelta(data);
+            if (delta.ToolCalls is not null)
+            {
+                foreach (var toolDelta in delta.ToolCalls)
+                    AccumulateToolCall(toolAccumulators, toolDelta);
+            }
+
             if (!string.IsNullOrEmpty(delta.Reasoning))
                 yield return ChatStreamChunk.FromReasoning(delta.Reasoning);
             if (!string.IsNullOrEmpty(delta.Content))
                 yield return ChatStreamChunk.FromContent(delta.Content);
         }
+
+        foreach (var (index, accumulator) in toolAccumulators)
+        {
+            if (string.IsNullOrWhiteSpace(accumulator.Name))
+                continue;
+
+            var id = string.IsNullOrWhiteSpace(accumulator.Id)
+                ? $"call_{index}"
+                : accumulator.Id;
+            var arguments = accumulator.Arguments.ToString();
+            if (string.IsNullOrWhiteSpace(arguments))
+                arguments = "{}";
+
+            yield return ChatStreamChunk.FromToolCall(new ChatToolCall(id, accumulator.Name, arguments));
+        }
+    }
+
+    private static void AccumulateToolCall(
+        IDictionary<int, ToolCallAccumulator> accumulators,
+        ToolCallDelta delta)
+    {
+        if (!accumulators.TryGetValue(delta.Index, out var accumulator))
+        {
+            accumulator = new ToolCallAccumulator();
+            accumulators[delta.Index] = accumulator;
+        }
+
+        if (!string.IsNullOrEmpty(delta.Id))
+            accumulator.Id = delta.Id;
+        if (!string.IsNullOrEmpty(delta.Name) && accumulator.Name.Length == 0)
+            accumulator.Name = delta.Name;
+        if (!string.IsNullOrEmpty(delta.Arguments))
+            accumulator.Arguments.Append(delta.Arguments);
+    }
+
+    private sealed class ToolCallAccumulator
+    {
+        public string Id { get; set; } = "";
+        public string Name { get; set; } = "";
+        public StringBuilder Arguments { get; } = new();
     }
 
     private static Uri BuildCompletionsUri(string baseUrl)
@@ -112,21 +166,44 @@ public sealed class OpenAiChatTransport : IChatTransport
         return uri;
     }
 
-    private static JsonObject BuildRequestBody(ModelProfile profile, IReadOnlyList<Message> history)
+    private static JsonObject BuildRequestBody(ModelProfile profile, ChatRequest request)
     {
+        var history = request.History;
         var messages = new JsonArray();
 
-        if (!string.IsNullOrWhiteSpace(profile.SystemPrompt))
+        var systemPrompt = profile.SystemPrompt;
+        if (!string.IsNullOrWhiteSpace(request.SystemPromptSuffix))
+        {
+            systemPrompt = string.IsNullOrWhiteSpace(systemPrompt)
+                ? request.SystemPromptSuffix
+                : systemPrompt.TrimEnd() + "\n\n" + request.SystemPromptSuffix;
+        }
+
+        if (!string.IsNullOrWhiteSpace(systemPrompt))
         {
             messages.Add(new JsonObject
             {
                 ["role"] = "system",
-                ["content"] = profile.SystemPrompt
+                ["content"] = systemPrompt
             });
         }
 
+        var includeToolHistory = request.Tools is { Count: > 0 };
+
         foreach (var message in SelectHistory(history, profile))
         {
+            if (message.Role == MessageRole.Assistant && message.ToolSteps.Count > 0)
+            {
+                if (includeToolHistory)
+                {
+                    AppendAssistantToolSteps(messages, message);
+                    continue;
+                }
+
+                if (string.IsNullOrWhiteSpace(message.Content))
+                    continue;
+            }
+
             var text = message.Role == MessageRole.User
                 ? AttachmentService.BuildUserText(message)
                 : message.Content;
@@ -188,7 +265,119 @@ public sealed class OpenAiChatTransport : IChatTransport
         if (profile.Routing.HasConstraints())
             body["provider"] = BuildProviderRouting(profile.Routing);
 
+        if (request.Tools is { Count: > 0 })
+        {
+            var tools = new JsonArray();
+            foreach (var tool in request.Tools)
+            {
+                JsonNode parameters;
+                try
+                {
+                    parameters = JsonNode.Parse(tool.ParametersSchema)
+                                 ?? new JsonObject { ["type"] = "object", ["properties"] = new JsonObject() };
+                }
+                catch (JsonException)
+                {
+                    parameters = new JsonObject { ["type"] = "object", ["properties"] = new JsonObject() };
+                }
+
+                tools.Add(new JsonObject
+                {
+                    ["type"] = "function",
+                    ["function"] = new JsonObject
+                    {
+                        ["name"] = tool.Name,
+                        ["description"] = tool.Description,
+                        ["parameters"] = parameters
+                    }
+                });
+            }
+
+            body["tools"] = tools;
+            body["tool_choice"] = "auto";
+        }
+
         return body;
+    }
+
+    private static void AppendAssistantToolSteps(JsonArray messages, Message message)
+    {
+        var rounds = message.ToolSteps
+            .GroupBy(step => step.Round)
+            .OrderBy(group => group.Key);
+
+        foreach (var round in rounds)
+        {
+            var toolCalls = new JsonArray();
+            var steps = round.ToList();
+            for (var i = 0; i < steps.Count; i++)
+            {
+                var step = steps[i];
+                var id = string.IsNullOrWhiteSpace(step.Id)
+                    ? $"call_{message.Id}_{round.Key}_{i}"
+                    : step.Id;
+                var arguments = NormalizeToolArguments(step.Arguments);
+
+                toolCalls.Add(new JsonObject
+                {
+                    ["id"] = id,
+                    ["type"] = "function",
+                    ["function"] = new JsonObject
+                    {
+                        ["name"] = step.Name,
+                        ["arguments"] = arguments
+                    }
+                });
+            }
+
+            messages.Add(new JsonObject
+            {
+                ["role"] = "assistant",
+                ["content"] = "",
+                ["tool_calls"] = toolCalls
+            });
+
+            for (var i = 0; i < steps.Count; i++)
+            {
+                var step = steps[i];
+                var id = string.IsNullOrWhiteSpace(step.Id)
+                    ? $"call_{message.Id}_{round.Key}_{i}"
+                    : step.Id;
+                var result = string.IsNullOrWhiteSpace(step.Result)
+                    ? "Инструмент не вернул результат."
+                    : step.Result;
+
+                messages.Add(new JsonObject
+                {
+                    ["role"] = "tool",
+                    ["tool_call_id"] = id,
+                    ["content"] = result
+                });
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(message.Content))
+        {
+            messages.Add(new JsonObject
+            {
+                ["role"] = "assistant",
+                ["content"] = message.Content
+            });
+        }
+    }
+
+    private static string NormalizeToolArguments(string? arguments)
+    {
+        if (string.IsNullOrWhiteSpace(arguments)) return "{}";
+        try
+        {
+            using var _ = JsonDocument.Parse(arguments);
+            return arguments;
+        }
+        catch (JsonException)
+        {
+            return "{}";
+        }
     }
 
     private static string CleanModelId(string modelId)
@@ -211,7 +400,9 @@ public sealed class OpenAiChatTransport : IChatTransport
     private static List<Message> SelectHistory(IReadOnlyList<Message> history, ModelProfile profile)
     {
         var filtered = history
-            .Where(message => !string.IsNullOrWhiteSpace(message.Content) || message.Attachments.Count > 0)
+            .Where(message => !string.IsNullOrWhiteSpace(message.Content)
+                              || message.Attachments.Count > 0
+                              || message.ToolSteps.Count > 0)
             .ToList();
 
         if (filtered.Count == 0) return filtered;
@@ -276,17 +467,26 @@ public sealed class OpenAiChatTransport : IChatTransport
         "text", "summary", "content", "reasoning"
     };
 
-    private static (string? Content, string? Reasoning) TryExtractDelta(string data)
+    private readonly record struct ToolCallDelta(int Index, string? Id, string? Name, string? Arguments);
+
+    private readonly record struct DeltaInfo(
+        string? Content,
+        string? Reasoning,
+        IReadOnlyList<ToolCallDelta>? ToolCalls);
+
+    private static DeltaInfo TryExtractDelta(string data)
     {
         try
         {
             using var document = JsonDocument.Parse(data);
-            if (!document.RootElement.TryGetProperty("choices", out var choices)) return (null, null);
-            if (choices.ValueKind != JsonValueKind.Array || choices.GetArrayLength() == 0) return (null, null);
+            if (!document.RootElement.TryGetProperty("choices", out var choices))
+                return default;
+            if (choices.ValueKind != JsonValueKind.Array || choices.GetArrayLength() == 0)
+                return default;
 
             var first = choices[0];
             if (!first.TryGetProperty("delta", out var delta) || delta.ValueKind != JsonValueKind.Object)
-                return (null, null);
+                return default;
 
             var content = TryGetString(delta, "content");
 
@@ -296,12 +496,54 @@ public sealed class OpenAiChatTransport : IChatTransport
             if (string.IsNullOrEmpty(reasoning))
                 reasoning = TryExtractReasoningDetails(delta);
 
-            return (content, reasoning);
+            var toolCalls = TryExtractToolCallDeltas(delta);
+            return new DeltaInfo(content, reasoning, toolCalls);
         }
         catch (JsonException)
         {
-            return (null, null);
+            return default;
         }
+    }
+
+    private static List<ToolCallDelta> TryExtractToolCallDeltas(JsonElement delta)
+    {
+        var result = new List<ToolCallDelta>();
+        if (!delta.TryGetProperty("tool_calls", out var toolCalls)
+            || toolCalls.ValueKind != JsonValueKind.Array)
+            return result;
+
+        var position = 0;
+        foreach (var item in toolCalls.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object)
+            {
+                position++;
+                continue;
+            }
+
+            var index = position;
+            if (item.TryGetProperty("index", out var indexElement)
+                && indexElement.ValueKind == JsonValueKind.Number
+                && indexElement.TryGetInt32(out var parsedIndex))
+            {
+                index = parsedIndex;
+            }
+
+            var id = TryGetString(item, "id");
+            string? name = null;
+            string? arguments = null;
+            if (item.TryGetProperty("function", out var function)
+                && function.ValueKind == JsonValueKind.Object)
+            {
+                name = TryGetString(function, "name");
+                arguments = TryGetString(function, "arguments");
+            }
+
+            result.Add(new ToolCallDelta(index, id, name, arguments));
+            position++;
+        }
+
+        return result;
     }
 
     private static string? TryGetString(JsonElement element, string propertyName)

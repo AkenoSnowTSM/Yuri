@@ -114,6 +114,12 @@ public sealed class ChatStore : IDisposable
             Title = chat.Title,
             IsPinned = chat.IsPinned,
             CreatedAt = chat.CreatedAt,
+            Mode = chat.Mode,
+            ConfirmationMode = chat.ConfirmationMode,
+            ExtraDirectories = chat.ExtraDirectories.ToList(),
+            ExtraFiles = chat.ExtraFiles.ToList(),
+            ExtraExcludePatterns = chat.ExtraExcludePatterns.ToList(),
+            EnabledSkillIds = chat.EnabledSkillIds?.ToList(),
             Messages = new List<MessageFileDto>()
         };
 
@@ -129,7 +135,10 @@ public sealed class ChatStore : IDisposable
                 Content = message.Content,
                 Reasoning = message.Reasoning,
                 ReasoningDurationMs = message.ReasoningDurationMs,
-                Attachments = new List<AttachmentFileDto>()
+                Attachments = new List<AttachmentFileDto>(),
+                ToolSteps = message.ToolSteps.Count > 0
+                    ? message.ToolSteps.Select(step => step.Clone()).ToList()
+                    : null
             };
 
             foreach (var attachment in message.Attachments)
@@ -297,7 +306,13 @@ public sealed class ChatStore : IDisposable
             Id = Guid.NewGuid(),
             Title = title,
             IsPinned = false,
-            CreatedAt = DateTime.Now
+            CreatedAt = DateTime.Now,
+            Mode = sourceChat.Mode,
+            ConfirmationMode = sourceChat.ConfirmationMode,
+            ExtraDirectories = sourceChat.ExtraDirectories.ToList(),
+            ExtraFiles = sourceChat.ExtraFiles.ToList(),
+            ExtraExcludePatterns = sourceChat.ExtraExcludePatterns.ToList(),
+            EnabledSkillIds = sourceChat.EnabledSkillIds?.ToList()
         };
 
         for (var i = 0; i < count; i++)
@@ -322,6 +337,9 @@ public sealed class ChatStore : IDisposable
                     Data = (byte[])attachment.Data.Clone()
                 });
             }
+
+            foreach (var step in source.ToolSteps)
+                copy.ToolSteps.Add(step.Clone());
 
             branch.Messages.Add(copy);
         }
@@ -361,7 +379,19 @@ public sealed class ChatStore : IDisposable
                 IsPinned = dto.IsPinned,
                 CreatedAt = dto.CreatedAt == default
                     ? candidate.LastWriteTimeUtc.ToLocalTime()
-                    : dto.CreatedAt
+                    : dto.CreatedAt,
+                Mode = dto.Mode,
+                ConfirmationMode = dto.ConfirmationMode,
+                ExtraDirectories = (dto.ExtraDirectories ?? new List<string>())
+                    .Where(path => !string.IsNullOrWhiteSpace(path))
+                    .ToList(),
+                ExtraFiles = (dto.ExtraFiles ?? new List<string>())
+                    .Where(path => !string.IsNullOrWhiteSpace(path))
+                    .ToList(),
+                ExtraExcludePatterns = (dto.ExtraExcludePatterns ?? new List<string>())
+                    .Where(pattern => !string.IsNullOrWhiteSpace(pattern))
+                    .ToList(),
+                EnabledSkillIds = dto.EnabledSkillIds?.ToList()
             };
 
             var baseDirectory = Path.GetDirectoryName(candidate.FilePath) ?? _chatsDirectory;
@@ -377,6 +407,9 @@ public sealed class ChatStore : IDisposable
                     Reasoning = messageDto.Reasoning ?? "",
                     ReasoningDurationMs = messageDto.ReasoningDurationMs
                 };
+
+                foreach (var step in messageDto.ToolSteps ?? new List<AgentToolStep>())
+                    message.ToolSteps.Add(step);
 
                 foreach (var attachmentDto in messageDto.Attachments ?? new List<AttachmentFileDto>())
                 {
@@ -717,6 +750,12 @@ internal sealed class ChatFileDto
     public string Title { get; set; } = "Новый чат";
     public bool IsPinned { get; set; }
     public DateTime CreatedAt { get; set; }
+    public AgentMode Mode { get; set; } = AgentMode.Chat;
+    public AgentConfirmationMode ConfirmationMode { get; set; } = AgentConfirmationMode.Manual;
+    public List<string>? ExtraDirectories { get; set; } = new();
+    public List<string>? ExtraFiles { get; set; } = new();
+    public List<string>? ExtraExcludePatterns { get; set; } = new();
+    public List<string>? EnabledSkillIds { get; set; }
     public List<MessageFileDto>? Messages { get; set; } = new();
 }
 
@@ -728,6 +767,7 @@ internal sealed class MessageFileDto
     public string Reasoning { get; set; } = "";
     public long? ReasoningDurationMs { get; set; }
     public List<AttachmentFileDto>? Attachments { get; set; } = new();
+    public List<AgentToolStep>? ToolSteps { get; set; } = new();
 }
 
 internal sealed class AttachmentFileDto

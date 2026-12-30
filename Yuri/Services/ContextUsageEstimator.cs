@@ -41,6 +41,15 @@ public static class ContextUsageEstimator
             foreach (var message in chat.Messages)
             {
                 messageChars += message.Content.Length;
+                if (chat.Mode == AgentMode.Agent)
+                {
+                    foreach (var step in message.ToolSteps)
+                    {
+                        messageChars += step.Arguments.Length;
+                        messageChars += step.Result.Length;
+                    }
+                }
+
                 foreach (var attachment in message.Attachments)
                     attachmentChars += AttachmentService.EstimateAttachmentLength(attachment);
             }

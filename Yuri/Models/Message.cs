@@ -14,4 +14,5 @@ public class Message
     public string Reasoning { get; set; } = "";
     public long? ReasoningDurationMs { get; set; }
     public List<Attachment> Attachments { get; } = new();
+    public List<AgentToolStep> ToolSteps { get; } = new();
 }

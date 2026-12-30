@@ -9,12 +9,14 @@ using Avalonia.Media;
 using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
+using System.Diagnostics;
 using Yuri.Controls;
 using Yuri.Controls.Markdown;
 using Yuri.Controls.Settings;
 using Yuri.Models;
 using Yuri.Models.Settings;
 using Yuri.Services;
+using Yuri.Services.Agent;
 using Yuri.Storage;
 using Yuri.Styles;
 
@@ -68,6 +70,13 @@ public class MainWindow : Window
     private Border _composerBorder = null!;
     private ImageOverlay _imageOverlay = null!;
     private ContextUsageIndicator _contextUsage = null!;
+    private Button _modeChatButton = null!;
+    private Button _modeAgentButton = null!;
+    private StackPanel _agentControlsPanel = null!;
+    private Button _manualProfileButton = null!;
+    private Button _autopilotProfileButton = null!;
+    private Button _chatContextChip = null!;
+    private Popup _chatContextPopup = null!;
     private readonly List<MessageView> _messageViews = new();
     private readonly List<Attachment> _pendingAttachments = new();
     private MessageView? _editingView;
@@ -86,6 +95,8 @@ public class MainWindow : Window
         _store = store;
         _settingsStore = settingsStore ?? new SettingsStore();
         _settings = _settingsStore.Load();
+        if (SkillService.EnsureDefaultSkills(_settings.Agent))
+            SaveSettingsQuietly();
         _transport = transport ?? new OpenAiChatTransport(() => _settings.Llm);
 
         LoadChats();
@@ -111,7 +122,12 @@ public class MainWindow : Window
 
         if (_chats.Count == 0)
         {
-            var initialChat = new ChatSession { Title = DefaultChatTitle };
+            var initialChat = new ChatSession
+            {
+                Title = DefaultChatTitle,
+                ConfirmationMode = _settings.Agent.DefaultConfirmationMode,
+                EnabledSkillIds = _settings.Agent.DefaultSkillIds.ToList()
+            };
             _chats.Add(initialChat);
             _store.SaveChat(initialChat);
         }
@@ -286,6 +302,7 @@ public class MainWindow : Window
 
         _settings = window.Settings;
         RefreshModelCombo();
+        UpdateComposerAgentUi();
         RefreshContextUsage();
     }
 
@@ -435,15 +452,732 @@ public class MainWindow : Window
         };
         _contextUsage = new ContextUsageIndicator
         {
+            VerticalAlignment = VerticalAlignment.Center
+        };
+
+        _modeChatButton = CreateSegmentedButton("Чат", "Composer.Mode.Chat", OnModeChatClicked);
+        ToolTip.SetTip(_modeChatButton, "Обычный режим чата: инструменты и навыки отключены");
+        _modeAgentButton = CreateSegmentedButton("Агент", "Composer.Mode.Agent", OnModeAgentClicked);
+        ToolTip.SetTip(_modeAgentButton, "Агентский режим: доступ к файлам и навыкам");
+        var modePanel = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 4
+        };
+        modePanel.Children.Add(_modeChatButton);
+        modePanel.Children.Add(_modeAgentButton);
+
+        _manualProfileButton = CreateSegmentedButton("Ручной", "Composer.Profile.Manual", OnManualProfileClicked);
+        ToolTip.SetTip(_manualProfileButton, "Опасные действия требуют подтверждения");
+        _autopilotProfileButton = CreateSegmentedButton("Автопилот", "Composer.Profile.Autopilot", OnAutopilotProfileClicked);
+        ToolTip.SetTip(_autopilotProfileButton, "Инструменты выполняются автоматически по политике автопилота");
+        var profilePanel = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 4
+        };
+        profilePanel.Children.Add(_manualProfileButton);
+        profilePanel.Children.Add(_autopilotProfileButton);
+
+        _chatContextChip = new Button
+        {
+            Content = "📁 Контекст чата",
+            FontSize = 12,
+            Padding = new Thickness(8, 4),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        Avalonia.Automation.AutomationProperties.SetAutomationId(_chatContextChip, "Composer.ChatContext");
+        Avalonia.Automation.AutomationProperties.SetName(_chatContextChip, "Контекст текущего чата");
+        _chatContextChip.Click += OnChatContextChipClicked;
+
+        _agentControlsPanel = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            VerticalAlignment = VerticalAlignment.Center,
+            IsVisible = false
+        };
+        _agentControlsPanel.Children.Add(profilePanel);
+        _agentControlsPanel.Children.Add(_chatContextChip);
+
+        var leftControls = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 10,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        leftControls.Children.Add(modePanel);
+        leftControls.Children.Add(_agentControlsPanel);
+
+        _chatContextPopup = new Popup
+        {
+            Placement = PlacementMode.TopEdgeAlignedLeft,
+            IsLightDismissEnabled = true,
+            PlacementTarget = _chatContextChip
+        };
+
+        var bottomRow = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            ColumnSpacing = 8,
             Margin = new Thickness(0, 6, 0, 0)
         };
+        Grid.SetColumn(leftControls, 0);
+        Grid.SetColumn(_contextUsage, 1);
+        bottomRow.Children.Add(leftControls);
+        bottomRow.Children.Add(_contextUsage);
 
         composer.Children.Add(_noticeBar);
         composer.Children.Add(_attachmentPreview);
         composer.Children.Add(inputRow);
-        composer.Children.Add(_contextUsage);
+        composer.Children.Add(bottomRow);
+        composer.Children.Add(_chatContextPopup);
 
+        UpdateComposerAgentUi();
         return composer;
+    }
+
+    private static Button CreateSegmentedButton(string text, string automationId, EventHandler<RoutedEventArgs> onClick)
+    {
+        var button = new Button
+        {
+            Content = text,
+            FontSize = 12,
+            Padding = new Thickness(9, 4),
+            CornerRadius = new CornerRadius(6)
+        };
+        Avalonia.Automation.AutomationProperties.SetAutomationId(button, automationId);
+        button.Click += onClick;
+        return button;
+    }
+
+    private static void ApplySegmentedButtonStyle(Button button, bool active)
+    {
+        button.Background = active ? AppTheme.AccentBrush : AppTheme.InputBackground;
+        button.Foreground = active ? AppTheme.AccentForeground : AppTheme.Foreground;
+        button.BorderBrush = active ? AppTheme.AccentBrush : AppTheme.BorderBrush;
+        button.BorderThickness = new Thickness(1);
+        button.Resources["ButtonBackground"] = active ? AppTheme.AccentBrush : AppTheme.InputBackground;
+        button.Resources["ButtonBackgroundPointerOver"] = active ? AppTheme.AccentHoverBrush : AppTheme.SurfaceElevated;
+        button.Resources["ButtonBackgroundPressed"] = active ? AppTheme.AccentBrush : AppTheme.SurfaceBackground;
+        button.Resources["ButtonForeground"] = active ? AppTheme.AccentForeground : AppTheme.Foreground;
+        button.Resources["ButtonForegroundPointerOver"] = active ? AppTheme.AccentForeground : AppTheme.AccentHoverBrush;
+        button.Resources["ButtonForegroundPressed"] = active ? AppTheme.AccentForeground : AppTheme.AccentBrush;
+        button.Resources["ButtonBorderBrush"] = active ? AppTheme.AccentBrush : AppTheme.BorderBrush;
+        button.Resources["ButtonBorderBrushPointerOver"] = active ? AppTheme.AccentHoverBrush : AppTheme.AccentHoverBrush;
+        button.Resources["ButtonBorderBrushPressed"] = active ? AppTheme.AccentBrush : AppTheme.AccentBrush;
+    }
+
+    private void UpdateComposerAgentUi()
+    {
+        if (_modeChatButton is null || _activeChat is null) return;
+
+        var isAgent = _activeChat.Mode == AgentMode.Agent;
+        ApplySegmentedButtonStyle(_modeChatButton, !isAgent);
+        ApplySegmentedButtonStyle(_modeAgentButton, isAgent);
+        _agentControlsPanel.IsVisible = isAgent;
+
+        if (isAgent)
+        {
+            ApplySegmentedButtonStyle(_manualProfileButton, _activeChat.ConfirmationMode == AgentConfirmationMode.Manual);
+            ApplySegmentedButtonStyle(_autopilotProfileButton, _activeChat.ConfirmationMode == AgentConfirmationMode.Autopilot);
+            UpdateChatContextChip();
+        }
+
+        var canChangeMode = _cts is null;
+        _modeChatButton.IsEnabled = canChangeMode;
+        _modeAgentButton.IsEnabled = canChangeMode;
+        _manualProfileButton.IsEnabled = canChangeMode;
+        _autopilotProfileButton.IsEnabled = canChangeMode;
+        _chatContextChip.IsEnabled = canChangeMode;
+    }
+
+    private void UpdateChatContextChip()
+    {
+        if (_chatContextChip is null || _activeChat is null) return;
+
+        var chat = _activeChat;
+        var extraCount = chat.ExtraDirectories.Count + chat.ExtraFiles.Count + chat.ExtraExcludePatterns.Count;
+        var enabledSkills = SkillService.GetEnabledSkills(chat, _settings.Agent).Count;
+        _chatContextChip.Content = extraCount > 0 || enabledSkills > 0
+            ? $"📁 Контекст чата ({extraCount + enabledSkills})"
+            : "📁 Контекст чата";
+
+        var globalDirs = _settings.Agent.AllowedDirectories.Count;
+        ToolTip.SetTip(
+            _chatContextChip,
+            $"Глобальных директорий: {globalDirs}\n" +
+            $"Локальных путей: {extraCount}\n" +
+            $"Активных навыков: {enabledSkills}");
+    }
+
+    private void OnModeChatClicked(object? sender, RoutedEventArgs e)
+    {
+        SetChatMode(AgentMode.Chat);
+    }
+
+    private void OnModeAgentClicked(object? sender, RoutedEventArgs e)
+    {
+        SetChatMode(AgentMode.Agent);
+    }
+
+    private void SetChatMode(AgentMode mode)
+    {
+        if (_cts is not null || _activeChat is null) return;
+        if (_activeChat.Mode == mode)
+        {
+            UpdateComposerAgentUi();
+            return;
+        }
+
+        _activeChat.Mode = mode;
+        if (mode == AgentMode.Agent && _activeChat.EnabledSkillIds is null)
+            _activeChat.EnabledSkillIds = _settings.Agent.DefaultSkillIds.ToList();
+
+        _chatContextPopup.IsOpen = false;
+        _store.SaveChat(_activeChat);
+        UpdateComposerAgentUi();
+        RefreshContextUsage();
+    }
+
+    private void OnManualProfileClicked(object? sender, RoutedEventArgs e)
+    {
+        SetConfirmationMode(AgentConfirmationMode.Manual);
+    }
+
+    private void OnAutopilotProfileClicked(object? sender, RoutedEventArgs e)
+    {
+        SetConfirmationMode(AgentConfirmationMode.Autopilot);
+    }
+
+    private void SetConfirmationMode(AgentConfirmationMode mode)
+    {
+        if (_cts is not null || _activeChat is null) return;
+        if (_activeChat.ConfirmationMode == mode)
+        {
+            UpdateComposerAgentUi();
+            return;
+        }
+
+        _activeChat.ConfirmationMode = mode;
+        _settings.Agent.DefaultConfirmationMode = mode;
+        SaveSettingsQuietly();
+        _store.SaveChat(_activeChat);
+        UpdateComposerAgentUi();
+    }
+
+    private void OnChatContextChipClicked(object? sender, RoutedEventArgs e)
+    {
+        if (_cts is not null || _activeChat is null) return;
+
+        if (_chatContextPopup.IsOpen)
+        {
+            _chatContextPopup.IsOpen = false;
+            return;
+        }
+
+        RefreshChatContextPanel();
+        _chatContextPopup.IsOpen = true;
+    }
+
+    private void RefreshChatContextPanel()
+    {
+        if (_activeChat is null) return;
+        _chatContextPopup.Child = BuildChatContextPanel(_activeChat);
+    }
+
+    private Control BuildChatContextPanel(ChatSession chat)
+    {
+        var root = new StackPanel
+        {
+            Orientation = Orientation.Vertical,
+            Spacing = 10,
+            Width = 420
+        };
+
+        var headerText = new TextBlock
+        {
+            Text = "Контекст чата",
+            Foreground = AppTheme.Foreground,
+            FontSize = 14,
+            FontWeight = FontWeight.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var closeButton = new Button
+        {
+            Content = "✕",
+            FontSize = 11,
+            Padding = new Thickness(8, 2),
+            Background = Brushes.Transparent,
+            BorderBrush = Brushes.Transparent,
+            BorderThickness = new Thickness(0)
+        };
+        closeButton.Resources["ButtonBackground"] = Brushes.Transparent;
+        closeButton.Resources["ButtonBackgroundPointerOver"] = AppTheme.AccentHoverBrush;
+        closeButton.Resources["ButtonBackgroundPressed"] = AppTheme.AccentBrush;
+        closeButton.Resources["ButtonBorderBrush"] = Brushes.Transparent;
+        closeButton.Resources["ButtonBorderBrushPointerOver"] = Brushes.Transparent;
+        closeButton.Resources["ButtonBorderBrushPressed"] = Brushes.Transparent;
+        closeButton.Click += (_, _) => _chatContextPopup.IsOpen = false;
+
+        var header = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,Auto")
+        };
+        Grid.SetColumn(headerText, 0);
+        Grid.SetColumn(closeButton, 1);
+        header.Children.Add(headerText);
+        header.Children.Add(closeButton);
+        root.Children.Add(header);
+
+        root.Children.Add(CreateContextSection(
+            "Глобальные директории (наследуются)",
+            CreateContextPathList(
+                _settings.Agent.AllowedDirectories,
+                _settings.Agent.AllowedDirectories.Count == 0
+                    ? "В настройках пока нет разрешённых директорий."
+                    : null)));
+
+        root.Children.Add(CreateContextSection(
+            "Дополнительные папки этого чата",
+            CreateLocalPathsSection(
+                chat,
+                chat.ExtraDirectories,
+                isDirectory: true,
+                "Добавить папку...",
+                "Выбрать папку…")));
+
+        root.Children.Add(CreateContextSection(
+            "Конкретные файлы этого чата",
+            CreateLocalPathsSection(
+                chat,
+                chat.ExtraFiles,
+                isDirectory: false,
+                "Добавить файл...",
+                "Выбрать файл…")));
+
+        var exclusionsPanel = new StackPanel { Spacing = 4 };
+        exclusionsPanel.Children.Add(CreateContextPathList(
+            chat.ExtraExcludePatterns,
+            "Дополнительных исключений нет."));
+        var excludeInput = CreateContextTextBox("Маска или имя, например *.log");
+        var excludeStatus = CreateContextStatusText();
+        var addExcludeButton = new Button { Content = "Добавить", FontSize = 11, Padding = new Thickness(8, 3) };
+        addExcludeButton.Click += (_, _) =>
+            AddLocalExcludePattern(chat, excludeInput.Text, excludeStatus);
+        var excludeRow = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            ColumnSpacing = 6
+        };
+        Grid.SetColumn(excludeInput, 0);
+        Grid.SetColumn(addExcludeButton, 1);
+        excludeRow.Children.Add(excludeInput);
+        excludeRow.Children.Add(addExcludeButton);
+        exclusionsPanel.Children.Add(excludeRow);
+        exclusionsPanel.Children.Add(excludeStatus);
+        if (_settings.Agent.ExcludePatterns.Count > 0)
+        {
+            exclusionsPanel.Children.Add(new TextBlock
+            {
+                Text = "Глобальные исключения: " + string.Join(", ", _settings.Agent.ExcludePatterns),
+                Foreground = AppTheme.SecondaryForeground,
+                FontSize = 10.5,
+                TextWrapping = TextWrapping.Wrap
+            });
+        }
+
+        root.Children.Add(CreateContextSection("Дополнительные исключения", exclusionsPanel));
+        root.Children.Add(CreateContextSection("Навыки в этом чате", CreateChatSkillsSection(chat)));
+
+        var border = new Border
+        {
+            Background = AppTheme.SurfaceElevated,
+            BorderBrush = AppTheme.BorderBrush,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(12),
+            Child = new ScrollViewer
+            {
+                Content = root,
+                MaxHeight = 480,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+            }
+        };
+        Avalonia.Automation.AutomationProperties.SetAutomationId(border, "Composer.ChatContext.Panel");
+        return border;
+    }
+
+    private Control CreateContextSection(string title, Control content)
+    {
+        var panel = new StackPanel { Spacing = 4 };
+        panel.Children.Add(new TextBlock
+        {
+            Text = title,
+            Foreground = AppTheme.Foreground,
+            FontSize = 12,
+            FontWeight = FontWeight.SemiBold
+        });
+        panel.Children.Add(content);
+        return new Border
+        {
+            Background = AppTheme.SurfaceBackground,
+            BorderBrush = AppTheme.BorderBrush,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(8),
+            Child = panel
+        };
+    }
+
+    private Control CreateContextPathList(IReadOnlyList<string> items, string? emptyText)
+    {
+        var panel = new StackPanel { Spacing = 3 };
+        if (items.Count == 0)
+        {
+            panel.Children.Add(new TextBlock
+            {
+                Text = emptyText ?? "Нет",
+                Foreground = AppTheme.SecondaryForeground,
+                FontSize = 11,
+                TextWrapping = TextWrapping.Wrap
+            });
+            return panel;
+        }
+
+        foreach (var item in items)
+        {
+            panel.Children.Add(new TextBlock
+            {
+                Text = "• " + item,
+                Foreground = AppTheme.SecondaryForeground,
+                FontSize = 11,
+                TextWrapping = TextWrapping.Wrap
+            });
+        }
+
+        return panel;
+    }
+
+    private Control CreateLocalPathsSection(
+        ChatSession chat,
+        List<string> items,
+        bool isDirectory,
+        string watermark,
+        string browseText)
+    {
+        var panel = new StackPanel { Spacing = 4 };
+        if (items.Count == 0)
+        {
+            panel.Children.Add(new TextBlock
+            {
+                Text = isDirectory ? "Дополнительных папок нет." : "Дополнительных файлов нет.",
+                Foreground = AppTheme.SecondaryForeground,
+                FontSize = 11
+            });
+        }
+        else
+        {
+            foreach (var item in items.ToList())
+            {
+                var pathText = new TextBlock
+                {
+                    Text = item,
+                    Foreground = AppTheme.SecondaryForeground,
+                    FontSize = 11,
+                    TextWrapping = TextWrapping.Wrap,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                var removeButton = new Button
+                {
+                    Content = "✕",
+                    FontSize = 10,
+                    Padding = new Thickness(6, 1),
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                removeButton.Click += (_, _) =>
+                {
+                    items.Remove(item);
+                    _store.SaveChat(chat);
+                    RefreshChatContextPanel();
+                    UpdateChatContextChip();
+                };
+                var row = new Grid
+                {
+                    ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+                    ColumnSpacing = 6
+                };
+                Grid.SetColumn(pathText, 0);
+                Grid.SetColumn(removeButton, 1);
+                row.Children.Add(pathText);
+                row.Children.Add(removeButton);
+                panel.Children.Add(row);
+            }
+        }
+
+        var input = CreateContextTextBox(watermark);
+        var status = CreateContextStatusText();
+        var addButton = new Button { Content = "Добавить", FontSize = 11, Padding = new Thickness(8, 3) };
+        addButton.Click += (_, _) =>
+        {
+            if (isDirectory)
+                AddLocalDirectory(chat, input.Text, status);
+            else
+                AddLocalFile(chat, input.Text, status);
+        };
+
+        var browseButton = new Button { Content = browseText, FontSize = 11, Padding = new Thickness(8, 3) };
+        browseButton.Click += async (_, _) =>
+        {
+            var selected = isDirectory ? await PickFolderPathAsync() : await PickFilePathAsync();
+            if (string.IsNullOrWhiteSpace(selected)) return;
+            if (isDirectory)
+                AddLocalDirectory(chat, selected, status);
+            else
+                AddLocalFile(chat, selected, status);
+        };
+
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+        buttons.Children.Add(addButton);
+        buttons.Children.Add(browseButton);
+
+        var inputRow = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            ColumnSpacing = 6
+        };
+        Grid.SetColumn(input, 0);
+        Grid.SetColumn(buttons, 1);
+        inputRow.Children.Add(input);
+        inputRow.Children.Add(buttons);
+        panel.Children.Add(inputRow);
+        panel.Children.Add(status);
+        return panel;
+    }
+
+    private Control CreateChatSkillsSection(ChatSession chat)
+    {
+        var panel = new StackPanel { Spacing = 4 };
+        var skills = SkillService.LoadSkills();
+        if (skills.Count == 0)
+        {
+            panel.Children.Add(new TextBlock
+            {
+                Text = "Навыки не найдены. Добавьте .md файлы в папку навыков (Настройки → Агент и навыки).",
+                Foreground = AppTheme.SecondaryForeground,
+                FontSize = 11,
+                TextWrapping = TextWrapping.Wrap
+            });
+            return panel;
+        }
+
+        var effective = new HashSet<string>(
+            SkillService.GetEffectiveSkillIds(chat, _settings.Agent)
+                .Select(id => id.Trim()),
+            StringComparer.OrdinalIgnoreCase);
+
+        panel.Children.Add(new TextBlock
+        {
+            Text = "Отмеченные навыки передаются модели в этом чате.",
+            Foreground = AppTheme.SecondaryForeground,
+            FontSize = 10.5,
+            TextWrapping = TextWrapping.Wrap
+        });
+
+        foreach (var skill in skills)
+        {
+            var check = new CheckBox
+            {
+                IsChecked = effective.Contains(skill.Id),
+                Content = string.IsNullOrWhiteSpace(skill.Description)
+                    ? skill.Name
+                    : $"{skill.Name} — {skill.Description}",
+                Foreground = AppTheme.Foreground,
+                FontSize = 11.5
+            };
+            Avalonia.Automation.AutomationProperties.SetAutomationId(check, $"ChatContext.Skill.{skill.Id}");
+            check.IsCheckedChanged += (_, _) =>
+            {
+                if (check.IsChecked is bool enabled)
+                    SetChatSkill(chat, skill.Id, enabled);
+            };
+            panel.Children.Add(check);
+        }
+
+        return panel;
+    }
+
+    private static TextBox CreateContextTextBox(string watermark)
+    {
+        return new TextBox
+        {
+            PlaceholderText = watermark,
+            FontSize = 11,
+            Background = AppTheme.InputBackground,
+            Foreground = AppTheme.Foreground,
+            BorderBrush = AppTheme.BorderBrush,
+            BorderThickness = new Thickness(1),
+            CaretBrush = AppTheme.AccentBrush,
+            SelectionBrush = AppTheme.AccentBrush,
+            SelectionForegroundBrush = AppTheme.AccentForeground
+        };
+    }
+
+    private static TextBlock CreateContextStatusText()
+    {
+        return new TextBlock
+        {
+            Foreground = AppTheme.ErrorBrush,
+            FontSize = 10.5,
+            TextWrapping = TextWrapping.Wrap
+        };
+    }
+
+    private void AddLocalDirectory(ChatSession chat, string? rawPath, TextBlock status)
+    {
+        if (string.IsNullOrWhiteSpace(rawPath))
+        {
+            status.Text = "Укажите путь к папке.";
+            return;
+        }
+
+        string fullPath;
+        try
+        {
+            fullPath = Path.GetFullPath(rawPath.Trim().Trim('"'));
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            status.Text = "Некорректный путь.";
+            return;
+        }
+
+        if (!Directory.Exists(fullPath))
+        {
+            status.Text = "Папка не найдена.";
+            return;
+        }
+
+        fullPath = Path.TrimEndingDirectorySeparator(fullPath);
+        if (!chat.ExtraDirectories.Contains(fullPath, StringComparer.OrdinalIgnoreCase))
+            chat.ExtraDirectories.Add(fullPath);
+        status.Text = "";
+        _store.SaveChat(chat);
+        RefreshChatContextPanel();
+        UpdateChatContextChip();
+        _chatContextPopup.IsOpen = true;
+    }
+
+    private void AddLocalFile(ChatSession chat, string? rawPath, TextBlock status)
+    {
+        if (string.IsNullOrWhiteSpace(rawPath))
+        {
+            status.Text = "Укажите путь к файлу.";
+            return;
+        }
+
+        string fullPath;
+        try
+        {
+            fullPath = Path.GetFullPath(rawPath.Trim().Trim('"'));
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            status.Text = "Некорректный путь.";
+            return;
+        }
+
+        if (!File.Exists(fullPath))
+        {
+            status.Text = "Файл не найден.";
+            return;
+        }
+
+        if (!chat.ExtraFiles.Contains(fullPath, StringComparer.OrdinalIgnoreCase))
+            chat.ExtraFiles.Add(fullPath);
+        status.Text = "";
+        _store.SaveChat(chat);
+        RefreshChatContextPanel();
+        UpdateChatContextChip();
+        _chatContextPopup.IsOpen = true;
+    }
+
+    private void AddLocalExcludePattern(ChatSession chat, string? rawPattern, TextBlock status)
+    {
+        var pattern = rawPattern?.Trim() ?? "";
+        if (pattern.Length == 0)
+        {
+            status.Text = "Укажите маску или имя.";
+            return;
+        }
+
+        if (!chat.ExtraExcludePatterns.Contains(pattern, StringComparer.OrdinalIgnoreCase))
+            chat.ExtraExcludePatterns.Add(pattern);
+        status.Text = "";
+        _store.SaveChat(chat);
+        RefreshChatContextPanel();
+        UpdateChatContextChip();
+        _chatContextPopup.IsOpen = true;
+    }
+
+    private void SetChatSkill(ChatSession chat, string skillId, bool enabled)
+    {
+        if (chat.EnabledSkillIds is null)
+        {
+            chat.EnabledSkillIds = SkillService.GetEffectiveSkillIds(chat, _settings.Agent).ToList();
+        }
+
+        if (enabled)
+        {
+            if (!chat.EnabledSkillIds.Contains(skillId, StringComparer.OrdinalIgnoreCase))
+                chat.EnabledSkillIds.Add(skillId);
+        }
+        else
+        {
+            chat.EnabledSkillIds.RemoveAll(id =>
+                string.Equals(id, skillId, StringComparison.OrdinalIgnoreCase));
+        }
+
+        _store.SaveChat(chat);
+        UpdateChatContextChip();
+    }
+
+    private async Task<string?> PickFolderPathAsync()
+    {
+        try
+        {
+            var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
+            {
+                Title = "Выберите папку",
+                AllowMultiple = false
+            });
+            return folders.FirstOrDefault()?.TryGetLocalPath();
+        }
+        catch (Exception ex)
+        {
+            ShowNotice($"Не удалось выбрать папку: {ex.Message}");
+            return null;
+        }
+    }
+
+    private async Task<string?> PickFilePathAsync()
+    {
+        try
+        {
+            var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+            {
+                Title = "Выберите файл",
+                AllowMultiple = false,
+                FileTypeFilter = new List<FilePickerFileType> { FilePickerFileTypes.All }
+            });
+            return files.FirstOrDefault()?.TryGetLocalPath();
+        }
+        catch (Exception ex)
+        {
+            ShowNotice($"Не удалось выбрать файл: {ex.Message}");
+            return null;
+        }
     }
 
     private async void OnAttachClicked(object? sender, RoutedEventArgs e)
@@ -732,12 +1466,17 @@ public class MainWindow : Window
 
             try
             {
-                await StreamResponseAsync(chat, assistantMessage, view, cts.Token);
+                if (chat.Mode == AgentMode.Agent)
+                    await RunAgentLoopAsync(chat, assistantMessage, view, cts.Token);
+                else
+                    await StreamResponseAsync(chat, assistantMessage, view, cts.Token);
+
                 FinishReasoning(assistantMessage, view);
                 _store.UpdateMessage(assistantMessage);
             }
             catch (OperationCanceledException)
             {
+                FinalizeInterruptedToolSteps(assistantMessage, view);
                 FinishReasoning(assistantMessage, view);
                 if (HasNoContent(assistantMessage))
                     RemovePlaceholder(chat, assistantMessage, view);
@@ -746,6 +1485,7 @@ public class MainWindow : Window
             }
             catch (Exception ex)
             {
+                FinalizeInterruptedToolSteps(assistantMessage, view);
                 FinishReasoning(assistantMessage, view);
                 if (HasNoContent(assistantMessage))
                     RemovePlaceholder(chat, assistantMessage, view);
@@ -859,7 +1599,212 @@ public class MainWindow : Window
 
     private static bool HasNoContent(Message message)
     {
-        return string.IsNullOrEmpty(message.Content) && string.IsNullOrEmpty(message.Reasoning);
+        return string.IsNullOrEmpty(message.Content)
+               && string.IsNullOrEmpty(message.Reasoning)
+               && message.ToolSteps.Count == 0;
+    }
+
+    private async Task RunAgentLoopAsync(
+        ChatSession chat,
+        Message assistantMessage,
+        MessageView view,
+        CancellationToken ct)
+    {
+        const int MaxAgentSteps = 20;
+        var executor = new AgentToolExecutor(_settings.Agent, chat);
+        var skills = SkillService.GetEnabledSkills(chat, _settings.Agent);
+        var systemPromptSuffix = AgentToolCatalog.BuildSystemPromptSuffix(skills);
+        var tools = AgentToolCatalog.GetDefinitionsForAgent();
+        var round = 0;
+
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            var request = new ChatRequest(chat.Messages, tools, systemPromptSuffix);
+            var pendingCalls = new List<ChatToolCall>();
+            var contentBeforeRound = assistantMessage.Content.Length;
+
+            await foreach (var chunk in _transport.SendAgentAsync(request, ct))
+            {
+                if (!string.IsNullOrEmpty(chunk.Reasoning))
+                {
+                    assistantMessage.Reasoning += chunk.Reasoning;
+                    if (view.Reasoning is not null)
+                    {
+                        view.Reasoning.AppendStreaming(chunk.Reasoning);
+                        if (view.Reasoning.IsExpanded)
+                            _scroll.ScrollToEnd();
+                    }
+                }
+
+                if (!string.IsNullOrEmpty(chunk.Content))
+                {
+                    view.Reasoning?.CompleteStreaming();
+                    assistantMessage.Content += chunk.Content;
+                    view.Markdown?.SetMarkdown(assistantMessage.Content);
+                    RefreshContextUsage();
+                }
+
+                if (chunk.ToolCall is not null)
+                    pendingCalls.Add(chunk.ToolCall);
+            }
+
+            view.Markdown?.Flush(assistantMessage.Content);
+
+            if (pendingCalls.Count == 0)
+                break;
+
+            view.Reasoning?.CompleteStreaming();
+            if (assistantMessage.Content.Length > contentBeforeRound
+                && !assistantMessage.Content.EndsWith('\n'))
+            {
+                assistantMessage.Content += "\n\n";
+                view.Markdown?.SetMarkdown(assistantMessage.Content);
+            }
+
+            foreach (var call in pendingCalls)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (assistantMessage.ToolSteps.Count >= MaxAgentSteps)
+                {
+                    ShowNotice($"Достигнут лимит шагов агента ({MaxAgentSteps}).");
+                    _store.UpdateMessage(assistantMessage);
+                    return;
+                }
+
+                await ExecuteAgentToolCallAsync(chat, assistantMessage, view, executor, call, round, ct);
+                RefreshContextUsage();
+                _scroll.ScrollToEnd();
+            }
+
+            round++;
+            if (assistantMessage.ToolSteps.Count >= MaxAgentSteps)
+            {
+                ShowNotice($"Достигнут лимит шагов агента ({MaxAgentSteps}).");
+                _store.UpdateMessage(assistantMessage);
+                return;
+            }
+        }
+    }
+
+    private async Task ExecuteAgentToolCallAsync(
+        ChatSession chat,
+        Message assistantMessage,
+        MessageView view,
+        AgentToolExecutor executor,
+        ChatToolCall call,
+        int round,
+        CancellationToken ct)
+    {
+        var step = new AgentToolStep
+        {
+            Id = call.Id,
+            Round = round,
+            Name = call.Name,
+            Arguments = call.Arguments,
+            Status = AgentToolStatus.Running
+        };
+        assistantMessage.ToolSteps.Add(step);
+
+        if (view.StepsPanel is null)
+        {
+            view.StepsPanel = new StackPanel { Orientation = Orientation.Vertical };
+            var markdownIndex = view.Markdown is null
+                ? -1
+                : view.Content.Children.IndexOf(view.Markdown);
+            view.Content.Children.Insert(markdownIndex >= 0 ? markdownIndex : view.Content.Children.Count, view.StepsPanel);
+        }
+        view.StepsPanel.IsVisible = true;
+
+        var panel = new ToolStepPanel(step);
+        panel.SetRunning($"Подготавливает {call.Name}...");
+        view.StepsPanel.Children.Add(panel);
+        _scroll.ScrollToEnd();
+
+        var stopwatch = Stopwatch.StartNew();
+        try
+        {
+            var prepared = executor.Prepare(call.Name, call.Arguments);
+            panel.SetRunning(prepared.RunningText);
+            step.TargetPath = prepared.TargetPath;
+            step.Diff = prepared.Diff;
+            step.AddedLines = prepared.AddedLines;
+            step.RemovedLines = prepared.RemovedLines;
+
+            var requiresConfirmation = AgentPolicy.RequiresConfirmation(_settings.Agent, chat, call.Name);
+            if (requiresConfirmation)
+            {
+                _store.UpdateMessage(assistantMessage);
+                var actionTitle = $"{AgentPolicy.GetToolTitle(call.Name)} · {call.Name}";
+                var approved = await panel.ShowConfirmationAsync(
+                    actionTitle,
+                    prepared.TargetPath,
+                    prepared.PreviewText,
+                    prepared.Diff,
+                    prepared.AddedLines,
+                    prepared.RemovedLines,
+                    ct);
+
+                if (!approved)
+                {
+                    step.Status = AgentToolStatus.Rejected;
+                    step.Result = "Пользователь отклонил выполнение действия. Продолжай с учётом отказа.";
+                    step.Summary = $"Отклонено: {prepared.CompletedText}";
+                    panel.ApplyStep(step);
+                    return;
+                }
+            }
+
+            var result = await Task.Run(() => executor.Execute(prepared, ct), ct);
+            step.Status = AgentToolStatus.Completed;
+            step.Result = result;
+            step.Summary = prepared.CompletedText;
+            panel.ApplyStep(step);
+        }
+        catch (OperationCanceledException)
+        {
+            step.Status = AgentToolStatus.Cancelled;
+            if (string.IsNullOrWhiteSpace(step.Result))
+                step.Result = "Действие отменено.";
+            if (string.IsNullOrWhiteSpace(step.Summary))
+                step.Summary = "Отменено";
+            panel.ApplyStep(step);
+            throw;
+        }
+        catch (Exception ex)
+        {
+            var error = ex is AgentToolException ? ex.Message : $"Ошибка инструмента: {ex.Message}";
+            step.Status = AgentToolStatus.Failed;
+            step.Result = error;
+            step.Summary = $"Ошибка: {call.Name}";
+            panel.ApplyStep(step);
+        }
+        finally
+        {
+            stopwatch.Stop();
+            step.DurationMs = (long)Math.Round(stopwatch.Elapsed.TotalMilliseconds);
+            _store.UpdateMessage(assistantMessage);
+        }
+    }
+
+    private void FinalizeInterruptedToolSteps(Message assistantMessage, MessageView view)
+    {
+        foreach (var step in assistantMessage.ToolSteps)
+        {
+            if (step.Status is not (AgentToolStatus.Pending or AgentToolStatus.Running))
+                continue;
+
+            step.Status = AgentToolStatus.Cancelled;
+            if (string.IsNullOrWhiteSpace(step.Result))
+                step.Result = "Действие было прервано.";
+            if (string.IsNullOrWhiteSpace(step.Summary))
+                step.Summary = "Прервано";
+
+            var panel = view.StepsPanel?.Children
+                .OfType<ToolStepPanel>()
+                .FirstOrDefault(candidate => ReferenceEquals(candidate.Step, step));
+            panel?.ApplyStep(step);
+        }
     }
 
     private static void FinishReasoning(Message message, MessageView view)
@@ -934,6 +1879,7 @@ public class MainWindow : Window
     {
         _send.IsEnabled = !isStreaming;
         _stop.IsEnabled = isStreaming;
+        UpdateComposerAgentUi();
     }
 
     private void CancelCurrentRequest()
@@ -978,6 +1924,7 @@ public class MainWindow : Window
         CancelCurrentRequest();
         ClearPendingAttachments();
         HideNotice();
+        _chatContextPopup.IsOpen = false;
         _activeChat = chat;
         RefreshHistoryPanel();
         ShowChat(chat);
@@ -988,8 +1935,14 @@ public class MainWindow : Window
         CancelCurrentRequest();
         ClearPendingAttachments();
         HideNotice();
+        _chatContextPopup.IsOpen = false;
 
-        var chat = new ChatSession { Title = DefaultChatTitle };
+        var chat = new ChatSession
+        {
+            Title = DefaultChatTitle,
+            ConfirmationMode = _settings.Agent.DefaultConfirmationMode,
+            EnabledSkillIds = _settings.Agent.DefaultSkillIds.ToList()
+        };
         _chats.Insert(0, chat);
         _activeChat = chat;
         _store.SaveChat(chat);
@@ -1016,7 +1969,12 @@ public class MainWindow : Window
 
         if (_chats.Count == 0)
         {
-            var newChat = new ChatSession { Title = DefaultChatTitle };
+            var newChat = new ChatSession
+            {
+                Title = DefaultChatTitle,
+                ConfirmationMode = _settings.Agent.DefaultConfirmationMode,
+                EnabledSkillIds = _settings.Agent.DefaultSkillIds.ToList()
+            };
             _chats.Add(newChat);
             _activeChat = newChat;
             _store.SaveChat(newChat);
@@ -1049,6 +2007,7 @@ public class MainWindow : Window
     private void ShowChat(ChatSession chat)
     {
         CancelActiveEdit();
+        _chatContextPopup.IsOpen = false;
         _messages.Children.Clear();
         _messageViews.Clear();
 
@@ -1057,6 +2016,7 @@ public class MainWindow : Window
 
         _scroll.ScrollToEnd();
         _chatTitle.Text = chat.Title;
+        UpdateComposerAgentUi();
         RefreshContextUsage();
     }
 
@@ -1097,6 +2057,7 @@ public class MainWindow : Window
         SelectableTextBlock? textBlock = null;
         MarkdownView? markdown = null;
         ReasoningPanel? reasoning = null;
+        StackPanel? stepsPanel = null;
         var content = new StackPanel
         {
             Orientation = Orientation.Vertical
@@ -1133,7 +2094,27 @@ public class MainWindow : Window
                         : null);
             }
 
+            stepsPanel = new StackPanel
+            {
+                Orientation = Orientation.Vertical,
+                IsVisible = message.ToolSteps.Count > 0
+            };
+            foreach (var step in message.ToolSteps)
+            {
+                if (step.Status is AgentToolStatus.Pending or AgentToolStatus.Running)
+                {
+                    step.Status = AgentToolStatus.Cancelled;
+                    if (string.IsNullOrWhiteSpace(step.Result))
+                        step.Result = "Действие было прервано.";
+                }
+
+                var panel = new ToolStepPanel(step);
+                panel.ApplyStep(step);
+                stepsPanel.Children.Add(panel);
+            }
+
             content.Children.Add(reasoning);
+            content.Children.Add(stepsPanel);
             content.Children.Add(markdown);
         }
 
@@ -1150,7 +2131,10 @@ public class MainWindow : Window
             MaxWidth = BubbleMaxWidth
         };
 
-        var view = new MessageView(message, bubble, content, textBlock, markdown, reasoning);
+        var view = new MessageView(message, bubble, content, textBlock, markdown, reasoning)
+        {
+            StepsPanel = stepsPanel
+        };
         bubble.ContextMenu = CreateMessageContextMenu(message, view);
         _messages.Children.Add(bubble);
         _messageViews.Add(view);
@@ -1541,6 +2525,8 @@ public class MainWindow : Window
         public MarkdownView? Markdown { get; }
 
         public ReasoningPanel? Reasoning { get; }
+
+        public StackPanel? StepsPanel { get; set; }
 
         public TextBox? Editor { get; set; }
 

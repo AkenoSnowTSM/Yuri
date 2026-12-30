@@ -10,4 +10,11 @@ public class ChatSession
     public List<Message> Messages { get; } = new();
     public bool IsPinned { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.Now;
+
+    public AgentMode Mode { get; set; } = AgentMode.Chat;
+    public AgentConfirmationMode ConfirmationMode { get; set; } = AgentConfirmationMode.Manual;
+    public List<string> ExtraDirectories { get; set; } = new();
+    public List<string> ExtraFiles { get; set; } = new();
+    public List<string> ExtraExcludePatterns { get; set; } = new();
+    public List<string>? EnabledSkillIds { get; set; }
 }
