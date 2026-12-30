@@ -2,9 +2,11 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
+using Avalonia.Input.Platform;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Platform.Storage;
 using Avalonia.VisualTree;
 using Yuri.Controls;
 using Yuri.Controls.Markdown;
@@ -58,6 +60,14 @@ public class MainWindow : Window
     private Button _settingsButton = null!;
     private ComboBox _modelCombo = null!;
     private TextBlock _chatTitle = null!;
+    private Button _attachButton = null!;
+    private AttachmentPreviewBar _attachmentPreview = null!;
+    private Border _noticeBar = null!;
+    private TextBlock _noticeText = null!;
+    private Border _composerBorder = null!;
+    private ImageOverlay _imageOverlay = null!;
+    private readonly List<Attachment> _pendingAttachments = new();
+    private bool _composerDragActive;
 
     public MainWindow() : this(null, new ChatStore(), null)
     {
@@ -80,7 +90,11 @@ public class MainWindow : Window
         Content = BuildUi();
         AddHandler(PointerPressedEvent, OnWindowPointerPressed, RoutingStrategies.Tunnel);
         Closing += (_, _) => CancelCurrentRequest();
-        Closed += (_, _) => _store.Dispose();
+        Closed += (_, _) =>
+        {
+            _imageOverlay?.Hide();
+            _store.Dispose();
+        };
 
         RefreshModelCombo();
         RefreshHistoryPanel();
@@ -118,10 +132,14 @@ public class MainWindow : Window
         {
             ColumnDefinitions = new ColumnDefinitions("Auto,*")
         };
+        _imageOverlay = new ImageOverlay { ZIndex = 100 };
+        Grid.SetColumnSpan(_imageOverlay, 2);
+
         Grid.SetColumn(_historyPanel, 0);
         Grid.SetColumn(chatArea, 1);
         root.Children.Add(_historyPanel);
         root.Children.Add(chatArea);
+        root.Children.Add(_imageOverlay);
 
         return root;
     }
@@ -154,6 +172,11 @@ public class MainWindow : Window
             BorderThickness = new Thickness(0, 1, 0, 0),
             Child = BuildComposer()
         };
+        _composerBorder = composer;
+        DragDrop.SetAllowDrop(composer, true);
+        DragDrop.AddDragOverHandler(composer, OnComposerDragOver);
+        DragDrop.AddDragLeaveHandler(composer, OnComposerDragLeave);
+        DragDrop.AddDropHandler(composer, OnComposerDrop);
 
         var chatArea = new Grid
         {
@@ -289,7 +312,7 @@ public class MainWindow : Window
         return _scroll;
     }
 
-    private Grid BuildComposer()
+    private Control BuildComposer()
     {
         _input = new TextBox
         {
@@ -306,24 +329,309 @@ public class MainWindow : Window
             SelectionForegroundBrush = AppTheme.AccentForeground
         };
         Avalonia.Automation.AutomationProperties.SetAutomationId(_input, "Main.Input");
+        _input.PastingFromClipboard += OnInputPastingFromClipboard;
+
+        _attachButton = new Button
+        {
+            Content = "📎",
+            FontSize = 16,
+            Padding = new Thickness(10, 0),
+            MinHeight = InputMinHeight,
+            VerticalAlignment = VerticalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center
+        };
+        Avalonia.Automation.AutomationProperties.SetAutomationId(_attachButton, "Composer.Attach");
+        Avalonia.Automation.AutomationProperties.SetName(_attachButton, "Прикрепить файлы");
+        ToolTip.SetTip(_attachButton, "Прикрепить файлы");
+        _attachButton.Click += OnAttachClicked;
 
         _send = CreateSendButton();
         _stop = CreateStopButton();
 
-        var composer = new Grid
+        _noticeText = new TextBlock
         {
-            ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto"),
-            Margin = new Thickness(ComposerMargin),
+            Foreground = AppTheme.ErrorBrush,
+            TextWrapping = TextWrapping.Wrap,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var noticeCloseText = new TextBlock
+        {
+            Text = "✕",
+            Foreground = AppTheme.SecondaryForeground,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var noticeClose = new Button
+        {
+            Content = noticeCloseText,
+            Background = Brushes.Transparent,
+            BorderBrush = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            Padding = new Thickness(6, 2),
+            Cursor = new Cursor(StandardCursorType.Hand)
+        };
+        noticeClose.Resources["ButtonBackground"] = Brushes.Transparent;
+        noticeClose.Resources["ButtonBackgroundPointerOver"] = Brushes.Transparent;
+        noticeClose.Resources["ButtonBackgroundPressed"] = Brushes.Transparent;
+        noticeClose.Resources["ButtonBorderBrush"] = Brushes.Transparent;
+        noticeClose.Resources["ButtonBorderBrushPointerOver"] = Brushes.Transparent;
+        noticeClose.Resources["ButtonBorderBrushPressed"] = Brushes.Transparent;
+        Avalonia.Automation.AutomationProperties.SetAutomationId(noticeClose, "Composer.Notice.Close");
+        Avalonia.Automation.AutomationProperties.SetName(noticeClose, "Закрыть уведомление");
+        noticeClose.Click += (_, _) => HideNotice();
+
+        var noticeGrid = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            ColumnSpacing = 8
+        };
+        Grid.SetColumn(_noticeText, 0);
+        Grid.SetColumn(noticeClose, 1);
+        noticeGrid.Children.Add(_noticeText);
+        noticeGrid.Children.Add(noticeClose);
+
+        _noticeBar = new Border
+        {
+            Background = AppTheme.ErrorBubbleBackground,
+            BorderBrush = AppTheme.BorderBrush,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(10, 6),
+            Margin = new Thickness(0, 0, 0, 8),
+            IsVisible = false,
+            Child = noticeGrid
+        };
+        Avalonia.Automation.AutomationProperties.SetAutomationId(_noticeBar, "Composer.Notice");
+
+        _attachmentPreview = new AttachmentPreviewBar
+        {
+            Margin = new Thickness(0, 0, 0, 8)
+        };
+
+        var inputRow = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto"),
             ColumnSpacing = ComposerColumnSpacing
         };
-        Grid.SetColumn(_input, 0);
-        Grid.SetColumn(_send, 1);
-        Grid.SetColumn(_stop, 2);
-        composer.Children.Add(_input);
-        composer.Children.Add(_send);
-        composer.Children.Add(_stop);
+        Grid.SetColumn(_attachButton, 0);
+        Grid.SetColumn(_input, 1);
+        Grid.SetColumn(_send, 2);
+        Grid.SetColumn(_stop, 3);
+        inputRow.Children.Add(_attachButton);
+        inputRow.Children.Add(_input);
+        inputRow.Children.Add(_send);
+        inputRow.Children.Add(_stop);
+
+        var composer = new StackPanel
+        {
+            Orientation = Orientation.Vertical,
+            Margin = new Thickness(ComposerMargin)
+        };
+        composer.Children.Add(_noticeBar);
+        composer.Children.Add(_attachmentPreview);
+        composer.Children.Add(inputRow);
 
         return composer;
+    }
+
+    private async void OnAttachClicked(object? sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
+            {
+                Title = "Прикрепить файлы",
+                AllowMultiple = true,
+                FileTypeFilter = new List<FilePickerFileType>
+                {
+                    new("Изображения") { Patterns = AttachmentService.ImagePatterns.ToList() },
+                    new("Текстовые файлы и код") { Patterns = AttachmentService.TextPatterns.ToList() },
+                    FilePickerFileTypes.All
+                }
+            });
+
+            if (files.Count == 0) return;
+            await AddFilesAsync(files);
+        }
+        catch (Exception ex)
+        {
+            ShowNotice($"Не удалось открыть выбор файлов: {ex.Message}");
+        }
+    }
+
+    private async void OnInputPastingFromClipboard(object? sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+
+        try
+        {
+            var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
+            if (clipboard is null) return;
+
+            var bitmap = await clipboard.TryGetBitmapAsync();
+            if (bitmap is not null)
+            {
+                using (bitmap)
+                    AddPendingAttachment(AttachmentService.CreateFromBitmap(bitmap));
+                return;
+            }
+
+            var files = await clipboard.TryGetFilesAsync();
+            if (files is not null && files.Length > 0)
+            {
+                await AddFilesAsync(files.OfType<IStorageFile>());
+                return;
+            }
+
+            var text = await clipboard.TryGetTextAsync();
+            if (!string.IsNullOrEmpty(text))
+                InsertTextAtCaret(text);
+        }
+        catch (Exception ex)
+        {
+            ShowNotice($"Не удалось вставить данные из буфера обмена: {ex.Message}");
+        }
+    }
+
+    private void InsertTextAtCaret(string text)
+    {
+        var current = _input.Text ?? "";
+        var start = Math.Clamp(_input.SelectionStart, 0, current.Length);
+        var end = Math.Clamp(_input.SelectionEnd, 0, current.Length);
+        if (end < start) (start, end) = (end, start);
+
+        _input.Text = current[..start] + text + current[end..];
+        _input.CaretIndex = start + text.Length;
+        _input.Focus();
+    }
+
+    private async Task AddFilesAsync(IEnumerable<IStorageFile> files)
+    {
+        HideNotice();
+        var errors = new List<string>();
+
+        foreach (var file in files)
+        {
+            if (_pendingAttachments.Count >= AttachmentService.MaxAttachments)
+            {
+                errors.Add($"Можно прикрепить не более {AttachmentService.MaxAttachments} файлов.");
+                break;
+            }
+
+            var result = await AttachmentService.LoadFileAsync(file);
+            if (result.Attachment is not null)
+                AddPendingAttachment(result.Attachment);
+            else if (!string.IsNullOrEmpty(result.Error))
+                errors.Add(result.Error!);
+        }
+
+        if (errors.Count > 0)
+            ShowNotice(string.Join("\n", errors));
+    }
+
+    private void AddPendingAttachment(Attachment attachment)
+    {
+        if (_pendingAttachments.Count >= AttachmentService.MaxAttachments)
+        {
+            ShowNotice($"Можно прикрепить не более {AttachmentService.MaxAttachments} файлов.");
+            return;
+        }
+
+        _pendingAttachments.Add(attachment);
+        RefreshAttachmentPreview();
+        HideNotice();
+    }
+
+    private void RemovePendingAttachment(Attachment attachment)
+    {
+        _pendingAttachments.Remove(attachment);
+        RefreshAttachmentPreview();
+        HideNotice();
+    }
+
+    private void RefreshAttachmentPreview()
+    {
+        _attachmentPreview.SetAttachments(_pendingAttachments, RemovePendingAttachment);
+    }
+
+    private void ClearPendingAttachments()
+    {
+        if (_pendingAttachments.Count == 0) return;
+
+        _pendingAttachments.Clear();
+        RefreshAttachmentPreview();
+    }
+
+    private void ShowNotice(string message)
+    {
+        _noticeText.Text = message;
+        _noticeBar.IsVisible = true;
+    }
+
+    private void HideNotice()
+    {
+        _noticeBar.IsVisible = false;
+    }
+
+    private void OnComposerDragOver(object? sender, DragEventArgs e)
+    {
+        if (!HasDroppableData(e))
+        {
+            e.DragEffects = DragDropEffects.None;
+            return;
+        }
+
+        e.DragEffects = DragDropEffects.Copy;
+        e.Handled = true;
+        SetComposerDragHighlight(true);
+    }
+
+    private void OnComposerDragLeave(object? sender, DragEventArgs e)
+    {
+        SetComposerDragHighlight(false);
+    }
+
+    private async void OnComposerDrop(object? sender, DragEventArgs e)
+    {
+        SetComposerDragHighlight(false);
+        if (!HasDroppableData(e)) return;
+
+        e.DragEffects = DragDropEffects.Copy;
+        e.Handled = true;
+
+        try
+        {
+            var files = e.DataTransfer.TryGetFiles();
+            if (files is not null && files.Any())
+            {
+                await AddFilesAsync(files.OfType<IStorageFile>());
+                return;
+            }
+
+            var bitmap = e.DataTransfer.TryGetBitmap();
+            if (bitmap is not null)
+            {
+                using (bitmap)
+                    AddPendingAttachment(AttachmentService.CreateFromBitmap(bitmap));
+            }
+        }
+        catch (Exception ex)
+        {
+            ShowNotice($"Не удалось добавить файлы: {ex.Message}");
+        }
+    }
+
+    private static bool HasDroppableData(DragEventArgs e)
+    {
+        return e.DataTransfer.Contains(DataFormat.File) || e.DataTransfer.Contains(DataFormat.Bitmap);
+    }
+
+    private void SetComposerDragHighlight(bool active)
+    {
+        if (_composerDragActive == active) return;
+        _composerDragActive = active;
+        _composerBorder.BorderBrush = active ? AppTheme.AccentBrush : AppTheme.BorderBrush;
+        _composerBorder.BorderThickness = active ? new Thickness(0, 2, 0, 0) : new Thickness(0, 1, 0, 0);
     }
 
     private Button CreateSendButton()
@@ -353,22 +661,38 @@ public class MainWindow : Window
 
     private async Task SendAsync()
     {
-        var text = _input.Text?.Trim();
-        if (string.IsNullOrEmpty(text)) return;
+        var text = _input.Text?.Trim() ?? "";
+        var attachments = _pendingAttachments.ToList();
+        if (string.IsNullOrEmpty(text) && attachments.Count == 0) return;
+
+        if (attachments.Any(attachment => attachment.IsImage))
+        {
+            var activeProfile = _settings.Llm.GetActiveProfile();
+            if (activeProfile is not null && !activeProfile.SupportsVision)
+            {
+                ShowNotice(
+                    "Выбранная модель не поддерживает изображения (Vision). Включите «Поддерживает изображения (Vision)» " +
+                    "в Настройках → API и модели или уберите изображения.");
+                return;
+            }
+        }
 
         var chat = _activeChat;
         _input.Text = "";
+        _pendingAttachments.Clear();
+        RefreshAttachmentPreview();
+        HideNotice();
         var cts = new CancellationTokenSource();
         _cts = cts;
         SetStreaming(true);
 
         try
         {
-            UpdateChatTitleFromMessage(chat, text);
+            UpdateChatTitleFromMessage(chat, text, attachments);
 
-            var userMessage = AddMessage(chat, MessageRole.User, text);
+            var userMessage = AddMessage(chat, MessageRole.User, text, attachments);
             _store.AddMessage(chat, userMessage);
-            AppendBubble(userMessage);
+            var userView = AppendBubble(userMessage);
 
             var assistantMessage = AddMessage(chat, MessageRole.Assistant, "");
             _store.AddMessage(chat, assistantMessage);
@@ -396,9 +720,17 @@ public class MainWindow : Window
                 else
                     _store.UpdateMessage(assistantMessage);
 
-                AppendErrorBubble(ex is ChatTransportException
-                    ? ex.Message
-                    : $"Ошибка запроса: {ex.Message}");
+                if (ex is ChatTransportException { IsVisionUnsupported: true } visionEx)
+                {
+                    RestoreUserMessageAfterVisionError(chat, userMessage, userView, text, attachments);
+                    ShowNotice(visionEx.Message);
+                }
+                else
+                {
+                    AppendErrorBubble(ex is ChatTransportException
+                        ? ex.Message
+                        : $"Ошибка запроса: {ex.Message}");
+                }
             }
         }
         catch (OperationCanceledException)
@@ -416,9 +748,40 @@ public class MainWindow : Window
         }
     }
 
-    private Message AddMessage(ChatSession chat, MessageRole role, string content)
+    private void RestoreUserMessageAfterVisionError(
+        ChatSession chat,
+        Message userMessage,
+        MessageView userView,
+        string text,
+        List<Attachment> attachments)
+    {
+        _messages.Children.Remove(userView.Bubble);
+        chat.Messages.Remove(userMessage);
+        _store.DeleteMessage(userMessage);
+
+        if (string.IsNullOrEmpty(_input.Text))
+            _input.Text = text;
+
+        if (_pendingAttachments.Count == 0)
+        {
+            foreach (var attachment in attachments)
+            {
+                if (_pendingAttachments.Count >= AttachmentService.MaxAttachments) break;
+                _pendingAttachments.Add(attachment);
+            }
+            RefreshAttachmentPreview();
+        }
+    }
+
+    private Message AddMessage(
+        ChatSession chat,
+        MessageRole role,
+        string content,
+        IReadOnlyList<Attachment>? attachments = null)
     {
         var message = new Message { Role = role, Content = content };
+        if (attachments is not null)
+            message.Attachments.AddRange(attachments);
         chat.Messages.Add(message);
         return message;
     }
@@ -506,11 +869,18 @@ public class MainWindow : Window
         _scroll.ScrollToEnd();
     }
 
-    private void UpdateChatTitleFromMessage(ChatSession chat, string text)
+    private void UpdateChatTitleFromMessage(
+        ChatSession chat,
+        string text,
+        IReadOnlyList<Attachment> attachments)
     {
         if (chat.Title != DefaultChatTitle) return;
 
-        var title = text.ReplaceLineEndings(" ").Trim();
+        var titleSource = text;
+        if (string.IsNullOrWhiteSpace(titleSource) && attachments.Count > 0)
+            titleSource = attachments[0].FileName;
+
+        var title = titleSource.ReplaceLineEndings(" ").Trim();
         if (title.Length == 0) return;
 
         chat.Title = title.Length <= MaxChatTitleLength
@@ -569,6 +939,8 @@ public class MainWindow : Window
         if (ReferenceEquals(chat, _activeChat)) return;
 
         CancelCurrentRequest();
+        ClearPendingAttachments();
+        HideNotice();
         _activeChat = chat;
         RefreshHistoryPanel();
         ShowChat(chat);
@@ -577,6 +949,8 @@ public class MainWindow : Window
     private void OnCreateChatRequested()
     {
         CancelCurrentRequest();
+        ClearPendingAttachments();
+        HideNotice();
 
         var chat = new ChatSession { Title = DefaultChatTitle };
         _chats.Insert(0, chat);
@@ -594,7 +968,11 @@ public class MainWindow : Window
 
         var deletingActiveChat = ReferenceEquals(chat, _activeChat);
         if (deletingActiveChat)
+        {
             CancelCurrentRequest();
+            ClearPendingAttachments();
+            HideNotice();
+        }
 
         _chats.Remove(chat);
         _store.DeleteChat(chat.Id);
@@ -664,16 +1042,29 @@ public class MainWindow : Window
 
         SelectableTextBlock? textBlock = null;
         MarkdownView? markdown = null;
+        ReasoningPanel? reasoning = null;
+        var content = new StackPanel
+        {
+            Orientation = Orientation.Vertical
+        };
+
         if (isUser)
         {
-            textBlock = new SelectableTextBlock
+            if (message.Attachments.Count > 0)
+                content.Children.Add(new MessageAttachmentsView(message.Attachments, ShowImageOverlay));
+
+            if (!string.IsNullOrEmpty(message.Content))
             {
-                Text = message.Content,
-                TextWrapping = TextWrapping.Wrap,
-                Foreground = AppTheme.AccentForeground,
-                SelectionBrush = AppTheme.AccentForeground,
-                SelectionForegroundBrush = AppTheme.AccentHoverBrush
-            };
+                textBlock = new SelectableTextBlock
+                {
+                    Text = message.Content,
+                    TextWrapping = TextWrapping.Wrap,
+                    Foreground = AppTheme.AccentForeground,
+                    SelectionBrush = AppTheme.AccentForeground,
+                    SelectionForegroundBrush = AppTheme.AccentHoverBrush
+                };
+                content.Children.Add(textBlock);
+            }
         }
         else
         {
@@ -684,11 +1075,7 @@ public class MainWindow : Window
                 AppTheme.AccentForeground);
             Avalonia.Automation.AutomationProperties.SetAutomationId(markdown, "Message.Assistant");
             markdown.SetMarkdown(message.Content, immediate: true);
-        }
 
-        ReasoningPanel? reasoning = null;
-        if (!isUser)
-        {
             reasoning = new ReasoningPanel();
             if (!string.IsNullOrEmpty(message.Reasoning))
             {
@@ -698,18 +1085,10 @@ public class MainWindow : Window
                         ? TimeSpan.FromMilliseconds(durationMs)
                         : null);
             }
-        }
 
-        var content = new StackPanel
-        {
-            Orientation = Orientation.Vertical
-        };
-        if (reasoning is not null)
             content.Children.Add(reasoning);
-        if (markdown is not null)
             content.Children.Add(markdown);
-        else if (textBlock is not null)
-            content.Children.Add(textBlock);
+        }
 
         var bubble = new Border
         {
@@ -728,6 +1107,23 @@ public class MainWindow : Window
         if (scrollToEnd)
             _scroll.ScrollToEnd();
         return new MessageView(bubble, textBlock, markdown, reasoning);
+    }
+
+    private void ShowImageOverlay(Attachment attachment)
+    {
+        _imageOverlay.Show(attachment);
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape && _imageOverlay is { IsVisible: true })
+        {
+            _imageOverlay.Hide();
+            e.Handled = true;
+            return;
+        }
+
+        base.OnKeyDown(e);
     }
 
     private sealed class MessageView

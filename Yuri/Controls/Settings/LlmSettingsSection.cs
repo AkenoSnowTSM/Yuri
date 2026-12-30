@@ -52,6 +52,7 @@ public class LlmSettingsSection : ISettingsCategory
     private NumericUpDown _contextLimitBox = null!;
     private NumericUpDown _maxTokensBox = null!;
     private NumericUpDown _temperatureBox = null!;
+    private CheckBox _supportsVisionBox = null!;
     private TextBox _systemPromptBox = null!;
 
     private bool _suppressSelectionChanged;
@@ -253,6 +254,13 @@ public class LlmSettingsSection : ISettingsCategory
         _temperatureBox = CreateNumericUpDown(0, 2, 0.1m, 2);
         AutomationProperties.SetAutomationId(_temperatureBox, "Settings.Temperature");
 
+        _supportsVisionBox = new CheckBox
+        {
+            Content = "Поддерживает изображения (Vision)",
+            IsChecked = true
+        };
+        AutomationProperties.SetAutomationId(_supportsVisionBox, "Settings.SupportsVision");
+
         _systemPromptBox = CreateTextBox("");
         AutomationProperties.SetAutomationId(_systemPromptBox, "Settings.SystemPrompt");
         _systemPromptBox.AcceptsReturn = true;
@@ -296,6 +304,7 @@ public class LlmSettingsSection : ISettingsCategory
         panel.Children.Add(CreateSubHeader("Маршрутизация провайдеров"));
         panel.Children.Add(routingPanel);
         panel.Children.Add(numericRow);
+        panel.Children.Add(_supportsVisionBox);
         panel.Children.Add(CreateLabel("Системный промпт"));
         panel.Children.Add(_systemPromptBox);
 
@@ -561,6 +570,7 @@ public class LlmSettingsSection : ISettingsCategory
         _contextLimitBox.Value = profile.ContextLimit;
         _maxTokensBox.Value = profile.MaxCompletionTokens ?? 0;
         _temperatureBox.Value = (decimal)profile.Temperature;
+        _supportsVisionBox.IsChecked = profile.SupportsVision;
         _systemPromptBox.Text = profile.SystemPrompt ?? "";
         _providersPanel.Children.Clear();
         _providersStatusText.Text = "";
@@ -590,6 +600,7 @@ public class LlmSettingsSection : ISettingsCategory
         var maxTokens = ToInt(_maxTokensBox.Value, 0);
         profile.MaxCompletionTokens = maxTokens > 0 ? maxTokens : null;
         profile.Temperature = (double)(_temperatureBox.Value ?? 0.7m);
+        profile.SupportsVision = _supportsVisionBox.IsChecked ?? true;
         profile.SystemPrompt = string.IsNullOrWhiteSpace(_systemPromptBox.Text)
             ? null
             : _systemPromptBox.Text!.Trim();

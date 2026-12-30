@@ -64,10 +64,19 @@ public sealed class OpenAiChatTransport : IChatTransport
 
         if (!response.IsSuccessStatusCode)
         {
+            var statusCode = (int)response.StatusCode;
             var errorBody = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            throw new ChatTransportException(
-                BuildErrorMessage((int)response.StatusCode, errorBody),
-                (int)response.StatusCode);
+            var hasImages = history.Any(AttachmentService.HasImages);
+            if (hasImages && AttachmentService.IsVisionUnsupportedError(statusCode, errorBody))
+            {
+                throw new ChatTransportException(
+                    "Модель не поддерживает изображения (Vision). Включите поддержку в настройках профиля " +
+                    "или уберите изображения из сообщения.",
+                    statusCode,
+                    isVisionUnsupported: true);
+            }
+
+            throw new ChatTransportException(BuildErrorMessage(statusCode, errorBody), statusCode);
         }
 
         await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
@@ -118,10 +127,50 @@ public sealed class OpenAiChatTransport : IChatTransport
 
         foreach (var message in SelectHistory(history, profile))
         {
+            var text = message.Role == MessageRole.User
+                ? AttachmentService.BuildUserText(message)
+                : message.Content;
+
+            var images = message.Role == MessageRole.User
+                ? message.Attachments.Where(attachment => attachment.IsImage).ToList()
+                : new List<Attachment>();
+
+            JsonNode content;
+            if (images.Count == 0)
+            {
+                content = JsonValue.Create(text);
+            }
+            else
+            {
+                var parts = new JsonArray();
+                if (!string.IsNullOrEmpty(text))
+                {
+                    parts.Add(new JsonObject
+                    {
+                        ["type"] = "text",
+                        ["text"] = text
+                    });
+                }
+
+                foreach (var image in images)
+                {
+                    parts.Add(new JsonObject
+                    {
+                        ["type"] = "image_url",
+                        ["image_url"] = new JsonObject
+                        {
+                            ["url"] = image.DataUrl
+                        }
+                    });
+                }
+
+                content = parts;
+            }
+
             messages.Add(new JsonObject
             {
                 ["role"] = ToApiRole(message.Role),
-                ["content"] = message.Content
+                ["content"] = content
             });
         }
 
@@ -162,7 +211,7 @@ public sealed class OpenAiChatTransport : IChatTransport
     private static List<Message> SelectHistory(IReadOnlyList<Message> history, ModelProfile profile)
     {
         var filtered = history
-            .Where(message => !string.IsNullOrWhiteSpace(message.Content))
+            .Where(message => !string.IsNullOrWhiteSpace(message.Content) || message.Attachments.Count > 0)
             .ToList();
 
         if (filtered.Count == 0) return filtered;
@@ -174,12 +223,17 @@ public sealed class OpenAiChatTransport : IChatTransport
         var availableTokens = Math.Max(1, contextLimit - reserve);
         var budgetChars = availableTokens * CharsPerToken;
 
-        var totalChars = filtered.Sum(message => message.Content.Length);
-        while (filtered.Count > 1 && totalChars > budgetChars)
+        var lengths = filtered.Select(AttachmentService.EstimateContentLength).ToList();
+        var totalChars = lengths.Sum();
+        var removeCount = 0;
+        while (filtered.Count - removeCount > 1 && totalChars > budgetChars)
         {
-            totalChars -= filtered[0].Content.Length;
-            filtered.RemoveAt(0);
+            totalChars -= lengths[removeCount];
+            removeCount++;
         }
+
+        if (removeCount > 0)
+            filtered.RemoveRange(0, removeCount);
 
         return filtered;
     }

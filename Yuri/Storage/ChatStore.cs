@@ -61,6 +61,7 @@ public sealed class ChatStore : IDisposable
             }
         }
 
+        var messagesById = new Dictionary<long, Message>();
         using (var command = _connection.CreateCommand())
         {
             command.CommandText =
@@ -71,13 +72,38 @@ public sealed class ChatStore : IDisposable
                 if (!Guid.TryParse(reader.GetString(0), out var chatId)) continue;
                 if (!chats.TryGetValue(chatId, out var chat)) continue;
 
-                chat.Messages.Add(new Message
+                var message = new Message
                 {
                     Id = reader.GetInt64(1),
                     Role = ParseRole(reader.GetString(2)),
                     Content = reader.GetString(3),
                     Reasoning = reader.IsDBNull(4) ? "" : reader.GetString(4),
                     ReasoningDurationMs = reader.IsDBNull(5) ? null : reader.GetInt64(5)
+                };
+                chat.Messages.Add(message);
+                messagesById[message.Id] = message;
+            }
+        }
+
+        if (messagesById.Count > 0)
+        {
+            using var command = _connection.CreateCommand();
+            command.CommandText =
+                "SELECT id, message_id, kind, file_name, mime_type, size, data FROM attachments ORDER BY id;";
+            using var reader = command.ExecuteReader();
+            while (reader.Read())
+            {
+                var messageId = reader.GetInt64(1);
+                if (!messagesById.TryGetValue(messageId, out var message)) continue;
+
+                message.Attachments.Add(new Attachment
+                {
+                    Id = reader.GetInt64(0),
+                    Kind = (AttachmentKind)reader.GetInt32(2),
+                    FileName = reader.GetString(3),
+                    MimeType = reader.GetString(4),
+                    Size = reader.GetInt64(5),
+                    Data = (byte[])reader[6]
                 });
             }
         }
@@ -124,6 +150,24 @@ public sealed class ChatStore : IDisposable
         command.Parameters.AddWithValue("$reasoning", message.Reasoning);
         command.Parameters.AddWithValue("$reasoning_duration_ms", (object?)message.ReasoningDurationMs ?? DBNull.Value);
         message.Id = Convert.ToInt64(command.ExecuteScalar());
+
+        foreach (var attachment in message.Attachments)
+            InsertAttachment(message.Id, attachment);
+    }
+
+    private void InsertAttachment(long messageId, Attachment attachment)
+    {
+        using var command = _connection.CreateCommand();
+        command.CommandText =
+            "INSERT INTO attachments (message_id, kind, file_name, mime_type, size, data) " +
+            "VALUES ($message_id, $kind, $file_name, $mime_type, $size, $data) RETURNING id;";
+        command.Parameters.AddWithValue("$message_id", messageId);
+        command.Parameters.AddWithValue("$kind", (int)attachment.Kind);
+        command.Parameters.AddWithValue("$file_name", attachment.FileName);
+        command.Parameters.AddWithValue("$mime_type", attachment.MimeType);
+        command.Parameters.AddWithValue("$size", attachment.Size);
+        command.Parameters.AddWithValue("$data", attachment.Data);
+        attachment.Id = Convert.ToInt64(command.ExecuteScalar());
     }
 
     public void UpdateMessage(Message message)
@@ -181,6 +225,19 @@ public sealed class ChatStore : IDisposable
             );
 
             CREATE INDEX IF NOT EXISTS idx_messages_chat_id ON messages(chat_id);
+
+            CREATE TABLE IF NOT EXISTS attachments (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                message_id INTEGER NOT NULL,
+                kind INTEGER NOT NULL,
+                file_name TEXT NOT NULL,
+                mime_type TEXT NOT NULL,
+                size INTEGER NOT NULL,
+                data BLOB NOT NULL,
+                FOREIGN KEY (message_id) REFERENCES messages(id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_attachments_message_id ON attachments(message_id);
             """;
         command.ExecuteNonQuery();
         EnsureMessageColumns();

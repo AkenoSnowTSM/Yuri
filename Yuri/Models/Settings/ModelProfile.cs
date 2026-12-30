@@ -11,6 +11,7 @@ public class ModelProfile
     public int ContextLimit { get; set; } = 100000;
     public int? MaxCompletionTokens { get; set; }
     public double Temperature { get; set; } = 0.7;
+    public bool SupportsVision { get; set; } = true;
     public string? SystemPrompt { get; set; }
 
     public ModelProfile Clone()
@@ -24,6 +25,7 @@ public class ModelProfile
             ContextLimit = ContextLimit,
             MaxCompletionTokens = MaxCompletionTokens,
             Temperature = Temperature,
+            SupportsVision = SupportsVision,
             SystemPrompt = SystemPrompt
         };
     }
