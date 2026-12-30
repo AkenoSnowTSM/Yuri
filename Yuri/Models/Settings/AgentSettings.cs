@@ -6,6 +6,10 @@ namespace Yuri.Models.Settings;
 
 public class AgentSettings
 {
+    public const int CurrentPolicyVersion = 2;
+
+    public int PolicyVersion { get; set; } = 1;
+
     public AgentConfirmationMode DefaultConfirmationMode { get; set; } = AgentConfirmationMode.Manual;
 
     /// <summary>
@@ -36,6 +40,7 @@ public class AgentSettings
     {
         return new AgentSettings
         {
+            PolicyVersion = PolicyVersion,
             DefaultConfirmationMode = DefaultConfirmationMode,
             ManualAutoApproveTools = ManualAutoApproveTools.ToList(),
             AutopilotConfirmTools = AutopilotConfirmTools.ToList(),

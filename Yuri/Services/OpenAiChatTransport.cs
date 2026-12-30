@@ -73,7 +73,10 @@ public sealed class OpenAiChatTransport : IChatTransport
         {
             var statusCode = (int)response.StatusCode;
             var errorBody = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            var hasImages = request.History.Any(AttachmentService.HasImages);
+            var hasImages = request.History.Any(message =>
+                AttachmentService.HasImages(message)
+                || (request.Tools is { Count: > 0 }
+                    && message.ToolSteps.Any(step => !string.IsNullOrWhiteSpace(step.ImagePath))));
             if (hasImages && AttachmentService.IsVisionUnsupportedError(statusCode, errorBody))
             {
                 throw new ChatTransportException(
@@ -196,7 +199,7 @@ public sealed class OpenAiChatTransport : IChatTransport
             {
                 if (includeToolHistory)
                 {
-                    AppendAssistantToolSteps(messages, message);
+                    AppendAssistantToolSteps(messages, message, profile);
                     continue;
                 }
 
@@ -309,7 +312,7 @@ public sealed class OpenAiChatTransport : IChatTransport
         return body;
     }
 
-    private static void AppendAssistantToolSteps(JsonArray messages, Message message)
+    private static void AppendAssistantToolSteps(JsonArray messages, Message message, ModelProfile profile)
     {
         var isNewFormat = message.FinalContent is not null
                           || message.ToolSteps.Any(step => step.ContentBefore is not null);
@@ -368,6 +371,9 @@ public sealed class OpenAiChatTransport : IChatTransport
                     ["content"] = result
                 });
             }
+
+            foreach (var step in steps)
+                AppendReadImageResult(messages, step, profile);
         }
 
         if (isNewFormat)
@@ -388,6 +394,54 @@ public sealed class OpenAiChatTransport : IChatTransport
                 ["role"] = "assistant",
                 ["content"] = message.Content
             });
+        }
+    }
+
+    private static void AppendReadImageResult(JsonArray messages, AgentToolStep step, ModelProfile profile)
+    {
+        if (!profile.SupportsVision) return;
+        if (step.Status != AgentToolStatus.Completed) return;
+        if (!string.Equals(step.Name, AgentToolNames.ReadImage, StringComparison.OrdinalIgnoreCase)) return;
+        if (string.IsNullOrWhiteSpace(step.ImagePath)) return;
+
+        var path = step.ImagePath!;
+        try
+        {
+            if (!File.Exists(path)) return;
+            var info = new FileInfo(path);
+            if (info.Length <= 0 || info.Length > AttachmentService.MaxImageBytes) return;
+            if (!AttachmentService.TryGetImageMimeType(path, out var mime)) return;
+            var data = File.ReadAllBytes(path);
+            if (!AttachmentService.LooksLikeImage(data, Path.GetExtension(path))) return;
+
+            var parts = new JsonArray
+            {
+                new JsonObject
+                {
+                    ["type"] = "text",
+                    ["text"] = $"Изображение, прочитанное инструментом read_image: {step.TargetPath ?? path}"
+                },
+                new JsonObject
+                {
+                    ["type"] = "image_url",
+                    ["image_url"] = new JsonObject
+                    {
+                        ["url"] = $"data:{mime};base64,{Convert.ToBase64String(data)}"
+                    }
+                }
+            };
+            messages.Add(new JsonObject
+            {
+                ["role"] = "user",
+                ["content"] = parts
+            });
+        }
+        catch (Exception ex) when (ex is IOException
+                                   or UnauthorizedAccessException
+                                   or ArgumentException
+                                   or NotSupportedException)
+        {
+            // Файл изображения мог быть перемещён или удалён — история всё равно остаётся валидной.
         }
     }
 

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
@@ -29,20 +30,38 @@ public sealed class AgentPreparedCall
     public string? Diff { get; init; }
     public int AddedLines { get; init; }
     public int RemovedLines { get; init; }
+    public string? ImagePath { get; init; }
 
     internal string? ResolvedPath { get; init; }
+    internal string? SecondaryPath { get; init; }
     internal string? NewContent { get; init; }
     internal string? OldText { get; init; }
     internal string? NewText { get; init; }
     internal string? Query { get; init; }
     internal string? Glob { get; init; }
     internal string? SkillId { get; init; }
+    internal bool VisionUnsupported { get; init; }
+    internal bool Overwrite { get; init; }
+    internal bool IsDirectoryOperation { get; init; }
     internal int? StartLine { get; init; }
     internal int? EndLine { get; init; }
     internal int MaxResults { get; init; }
     internal bool Recursive { get; init; }
     internal bool CaseSensitive { get; init; }
     internal bool ReplaceAll { get; init; }
+    internal List<AgentArchivePlanEntry>? ArchiveEntries { get; init; }
+    internal int ArchiveEntryCount { get; init; }
+    internal int ArchiveDirectoryCount { get; init; }
+    internal long ArchiveTotalBytes { get; init; }
+}
+
+internal sealed class AgentArchivePlanEntry
+{
+    public int Index { get; init; }
+    public string EntryName { get; init; } = "";
+    public string FullPath { get; init; } = "";
+    public bool IsDirectory { get; init; }
+    public long Length { get; init; }
 }
 
 public sealed partial class AgentToolExecutor
@@ -53,20 +72,29 @@ public sealed partial class AgentToolExecutor
     private const int MaxSearchFileBytes = 1024 * 1024;
     private const int MaxSearchFiles = 4000;
     private const int MaxToolResultChars = 24000;
+    private const int MaxArchiveEntries = 5000;
+    private const long MaxArchiveTotalBytes = 512L * 1024 * 1024;
+    private const int MaxArchiveListEntries = 1000;
 
     private readonly AgentSettings _settings;
     private readonly ChatSession _chat;
     private readonly string? _skillsDirectory;
+    private readonly bool _supportsVision;
     private readonly List<string> _allowedDirectories = new();
     private readonly List<string> _allowedFiles = new();
     private readonly List<string> _includePatterns;
     private readonly List<string> _excludePatterns;
 
-    public AgentToolExecutor(AgentSettings settings, ChatSession chat, string? skillsDirectory = null)
+    public AgentToolExecutor(
+        AgentSettings settings,
+        ChatSession chat,
+        string? skillsDirectory = null,
+        bool supportsVision = true)
     {
         _settings = settings;
         _chat = chat;
         _skillsDirectory = skillsDirectory;
+        _supportsVision = supportsVision;
 
         foreach (var directory in settings.AllowedDirectories.Concat(chat.ExtraDirectories))
             AddNormalizedPath(_allowedDirectories, directory);
@@ -97,6 +125,14 @@ public sealed partial class AgentToolExecutor
             AgentToolNames.WriteFile => PrepareWriteFile(args),
             AgentToolNames.EditFile => PrepareEditFile(args),
             AgentToolNames.DeleteFile => PrepareDeleteFile(args),
+            AgentToolNames.GetFileInfo => PrepareGetFileInfo(args),
+            AgentToolNames.CreateDirectory => PrepareCreateDirectory(args),
+            AgentToolNames.CopyFile => PrepareCopyFile(args),
+            AgentToolNames.MoveFile => PrepareMoveFile(args),
+            AgentToolNames.ListArchive => PrepareListArchive(args),
+            AgentToolNames.ExtractArchive => PrepareExtractArchive(args),
+            AgentToolNames.CreateArchive => PrepareCreateArchive(args),
+            AgentToolNames.ReadImage => PrepareReadImage(args),
             _ => throw new AgentToolException($"Неизвестный инструмент: {toolName}.")
         };
     }
@@ -114,6 +150,14 @@ public sealed partial class AgentToolExecutor
             AgentToolNames.WriteFile => ExecuteWriteFile(prepared),
             AgentToolNames.EditFile => ExecuteEditFile(prepared),
             AgentToolNames.DeleteFile => ExecuteDeleteFile(prepared),
+            AgentToolNames.GetFileInfo => ExecuteGetFileInfo(prepared),
+            AgentToolNames.CreateDirectory => ExecuteCreateDirectory(prepared),
+            AgentToolNames.CopyFile => ExecuteCopyFile(prepared),
+            AgentToolNames.MoveFile => ExecuteMoveFile(prepared),
+            AgentToolNames.ListArchive => ExecuteListArchive(prepared),
+            AgentToolNames.ExtractArchive => ExecuteExtractArchive(prepared, ct),
+            AgentToolNames.CreateArchive => ExecuteCreateArchive(prepared, ct),
+            AgentToolNames.ReadImage => ExecuteReadImage(prepared),
             _ => throw new AgentToolException($"Неизвестный инструмент: {prepared.ToolName}.")
         };
 
@@ -394,6 +438,482 @@ public sealed partial class AgentToolExecutor
         };
     }
 
+    private AgentPreparedCall PrepareGetFileInfo(JsonElement args)
+    {
+        var target = ResolvePath(GetRequiredString(args, "path", "file"));
+        EnsureAllowedLocation(target);
+        var isFile = File.Exists(target);
+        var isDirectory = Directory.Exists(target);
+        if (!isFile && !isDirectory)
+            throw new AgentToolException($"Путь не найден: {target}");
+
+        EnsureAllowed(target, isFile);
+        var display = GetDisplayPath(target);
+        var name = Path.GetFileName(Path.TrimEndingDirectorySeparator(target));
+        if (string.IsNullOrEmpty(name)) name = display;
+        FileSystemInfo info = isFile ? new FileInfo(target) : new DirectoryInfo(target);
+        var sizeLabel = isFile ? FormatByteSize(((FileInfo)info).Length) : "—";
+
+        return new AgentPreparedCall
+        {
+            ToolName = AgentToolNames.GetFileInfo,
+            TargetPath = target,
+            ResolvedPath = target,
+            RunningText = $"Получает сведения о {name}...",
+            CompletedText = $"Получены сведения о {name}",
+            PreviewText = $"Путь: {display}\nТип: {GetFileTypeLabel(target, isDirectory)}\n" +
+                          $"Размер: {sizeLabel}\nСоздан: {info.CreationTime:yyyy-MM-dd HH:mm:ss}\n" +
+                          $"Изменён: {info.LastWriteTime:yyyy-MM-dd HH:mm:ss}"
+        };
+    }
+
+    private AgentPreparedCall PrepareCreateDirectory(JsonElement args)
+    {
+        var target = ResolvePath(GetRequiredString(args, "path"));
+        EnsureAllowedLocation(target);
+        if (File.Exists(target))
+            throw new AgentToolException($"По пути уже существует файл: {target}");
+        if (Directory.Exists(target))
+            throw new AgentToolException($"Директория уже существует: {target}");
+
+        EnsureAllowed(target, isFile: false);
+        var display = GetDisplayPath(target);
+        var name = Path.GetFileName(Path.TrimEndingDirectorySeparator(target));
+        if (string.IsNullOrEmpty(name)) name = display;
+
+        return new AgentPreparedCall
+        {
+            ToolName = AgentToolNames.CreateDirectory,
+            TargetPath = target,
+            ResolvedPath = target,
+            RunningText = $"Создаёт папку {name}...",
+            CompletedText = $"Создана папка {name}",
+            PreviewText = $"Папка: {display}\nБудет создана новая директория (включая недостающие родительские)."
+        };
+    }
+
+    private AgentPreparedCall PrepareCopyFile(JsonElement args)
+    {
+        var source = ResolvePath(GetRequiredString(args, "source", "from", "source_path"));
+        var destination = ResolvePath(GetRequiredString(args, "destination", "to", "destination_path", "target"));
+        EnsureAllowedLocation(source);
+        EnsureAllowedLocation(destination);
+        if (!File.Exists(source))
+            throw new AgentToolException($"Исходный файл не найден: {source}");
+        EnsureAllowed(source, isFile: true);
+        EnsureAllowed(destination, isFile: true);
+
+        if (Directory.Exists(destination))
+            throw new AgentToolException($"Путь назначения указывает на директорию: {destination}");
+        if (source.Equals(destination, StringComparison.OrdinalIgnoreCase))
+            throw new AgentToolException("Исходный и конечный пути совпадают.");
+
+        var overwrite = GetOptionalBool(args, "overwrite", false);
+        if (File.Exists(destination) && !overwrite)
+        {
+            throw new AgentToolException(
+                $"Файл назначения уже существует: {destination}. Укажите overwrite=true для перезаписи.");
+        }
+
+        var sourceName = Path.GetFileName(source);
+        var size = new FileInfo(source).Length;
+        return new AgentPreparedCall
+        {
+            ToolName = AgentToolNames.CopyFile,
+            TargetPath = destination,
+            ResolvedPath = source,
+            SecondaryPath = destination,
+            Overwrite = overwrite,
+            RunningText = $"Копирует {sourceName}...",
+            CompletedText = $"Скопирован {sourceName}",
+            PreviewText = $"Источник: {GetDisplayPath(source)}\nНазначение: {GetDisplayPath(destination)}\n" +
+                          $"Размер: {FormatByteSize(size)}\nПерезапись: {(overwrite ? "да" : "нет")}"
+        };
+    }
+
+    private AgentPreparedCall PrepareMoveFile(JsonElement args)
+    {
+        var source = ResolvePath(GetRequiredString(args, "source", "from", "source_path"));
+        var destination = ResolvePath(GetRequiredString(args, "destination", "to", "destination_path", "target"));
+        EnsureAllowedLocation(source);
+        var isFile = File.Exists(source);
+        var isDirectory = Directory.Exists(source);
+        if (!isFile && !isDirectory)
+            throw new AgentToolException($"Исходный путь не найден: {source}");
+
+        EnsureAllowed(source, isFile);
+        if (isDirectory && IsAllowedRootDirectory(source))
+            throw new AgentToolException("Нельзя перемещать корневую разрешённую директорию.");
+        EnsureAllowedLocation(destination);
+        EnsureAllowed(destination, isFile);
+        if (source.Equals(destination, StringComparison.OrdinalIgnoreCase))
+            throw new AgentToolException("Исходный и конечный пути совпадают.");
+
+        if (isDirectory)
+        {
+            if (IsUnderDirectory(destination, source))
+                throw new AgentToolException("Нельзя переместить папку внутрь самой себя.");
+            if (File.Exists(destination) || Directory.Exists(destination))
+                throw new AgentToolException($"Папка назначения уже существует: {destination}");
+        }
+        else if (File.Exists(destination) && !GetOptionalBool(args, "overwrite", false))
+        {
+            throw new AgentToolException(
+                $"Файл назначения уже существует: {destination}. Укажите overwrite=true для перезаписи.");
+        }
+
+        var overwrite = !isDirectory && GetOptionalBool(args, "overwrite", false);
+        var sourceName = Path.GetFileName(Path.TrimEndingDirectorySeparator(source));
+        if (string.IsNullOrEmpty(sourceName)) sourceName = GetDisplayPath(source);
+
+        return new AgentPreparedCall
+        {
+            ToolName = AgentToolNames.MoveFile,
+            TargetPath = destination,
+            ResolvedPath = source,
+            SecondaryPath = destination,
+            Overwrite = overwrite,
+            IsDirectoryOperation = isDirectory,
+            RunningText = $"{(isDirectory ? "Перемещает папку" : "Перемещает файл")} {sourceName}...",
+            CompletedText = $"{(isDirectory ? "Перемещена папка" : "Перемещён файл")} {sourceName}",
+            PreviewText = $"Источник: {GetDisplayPath(source)}\nНазначение: {GetDisplayPath(destination)}\n" +
+                          $"Тип: {(isDirectory ? "Папка" : "Файл")}\nПерезапись: {(overwrite ? "да" : "нет")}"
+        };
+    }
+
+    private AgentPreparedCall PrepareListArchive(JsonElement args)
+    {
+        var target = ResolvePath(GetRequiredString(args, "path", "archive", "file"));
+        EnsureAllowedLocation(target);
+        if (!File.Exists(target))
+            throw new AgentToolException($"Архив не найден: {target}");
+        EnsureAllowed(target, isFile: true);
+        EnsureZipExtension(target);
+
+        var name = Path.GetFileName(target);
+        var size = new FileInfo(target).Length;
+        return new AgentPreparedCall
+        {
+            ToolName = AgentToolNames.ListArchive,
+            TargetPath = target,
+            ResolvedPath = target,
+            RunningText = $"Просматривает архив {name}...",
+            CompletedText = $"Просмотрен архив {name}",
+            PreviewText = $"Архив: {GetDisplayPath(target)}\nРазмер: {FormatByteSize(size)}\n" +
+                          "Содержимое будет показано без распаковки."
+        };
+    }
+
+    private AgentPreparedCall PrepareExtractArchive(JsonElement args)
+    {
+        var archivePath = ResolvePath(GetRequiredString(args, "path", "archive", "file"));
+        EnsureAllowedLocation(archivePath);
+        if (!File.Exists(archivePath))
+            throw new AgentToolException($"Архив не найден: {archivePath}");
+        EnsureAllowed(archivePath, isFile: true);
+        EnsureZipExtension(archivePath);
+
+        var rawDestination = GetOptionalString(args, "destination", "target", "to");
+        string destination;
+        if (string.IsNullOrWhiteSpace(rawDestination))
+        {
+            var directory = Path.GetDirectoryName(archivePath) ?? "";
+            destination = Path.Combine(directory, Path.GetFileNameWithoutExtension(archivePath));
+        }
+        else
+        {
+            destination = ResolvePath(rawDestination);
+        }
+
+        EnsureAllowedLocation(destination);
+        EnsureAllowed(destination, isFile: false);
+        if (File.Exists(destination))
+            throw new AgentToolException($"Путь назначения указывает на файл: {destination}");
+        var destinationRoot = Path.GetFullPath(destination);
+        var overwrite = GetOptionalBool(args, "overwrite", false);
+        var entries = new List<AgentArchivePlanEntry>();
+        var fileCount = 0;
+        var directoryCount = 0;
+        long totalBytes = 0;
+
+        try
+        {
+            using var archive = ZipFile.OpenRead(archivePath);
+            for (var i = 0; i < archive.Entries.Count; i++)
+            {
+                var entry = archive.Entries[i];
+                if (string.IsNullOrEmpty(entry.FullName)) continue;
+                var isDirectory = entry.FullName.EndsWith('/') || entry.FullName.EndsWith('\\');
+                if (!TryResolveArchiveEntryTarget(destinationRoot, entry.FullName, out var fullPath))
+                {
+                    throw new AgentToolException(
+                        $"Архив содержит недопустимый путь (Zip Slip): {entry.FullName}");
+                }
+
+                if (fullPath.Equals(destinationRoot, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                EnsureAllowed(fullPath, isFile: !isDirectory);
+                var length = isDirectory ? 0 : entry.Length;
+                if (entries.Count >= MaxArchiveEntries)
+                {
+                    throw new AgentToolException(
+                        $"В архиве слишком много элементов (максимум {MaxArchiveEntries}).");
+                }
+
+                if (isDirectory)
+                {
+                    directoryCount++;
+                }
+                else
+                {
+                    fileCount++;
+                    totalBytes += length;
+                }
+
+                if (totalBytes > MaxArchiveTotalBytes)
+                {
+                    throw new AgentToolException(
+                        $"Суммарный размер распакованных файлов превышает {FormatByteSize(MaxArchiveTotalBytes)}.");
+                }
+
+                if (!overwrite)
+                {
+                    if (File.Exists(fullPath))
+                        throw new AgentToolException(
+                            $"Файл уже существует: {fullPath}. Укажите overwrite=true для перезаписи.");
+                    if (isDirectory && File.Exists(fullPath))
+                        throw new AgentToolException($"По пути папки существует файл: {fullPath}");
+                }
+
+                entries.Add(new AgentArchivePlanEntry
+                {
+                    Index = i,
+                    EntryName = entry.FullName,
+                    FullPath = fullPath,
+                    IsDirectory = isDirectory,
+                    Length = length
+                });
+            }
+        }
+        catch (InvalidDataException ex)
+        {
+            throw new AgentToolException($"Не удалось открыть архив: {ex.Message}");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new AgentToolException($"Не удалось прочитать архив: {ex.Message}");
+        }
+
+        var archiveName = Path.GetFileName(archivePath);
+        var preview = new StringBuilder();
+        preview.AppendLine($"Архив: {GetDisplayPath(archivePath)}");
+        preview.AppendLine($"Назначение: {GetDisplayPath(destinationRoot)}");
+        preview.AppendLine($"Файлов: {fileCount}, папок: {directoryCount}");
+        preview.AppendLine($"Общий размер: {FormatByteSize(totalBytes)}");
+        preview.AppendLine($"Перезапись: {(overwrite ? "да" : "нет")}");
+        if (entries.Count > 0)
+        {
+            preview.AppendLine("Содержимое:");
+            foreach (var entry in entries.Take(20))
+                preview.AppendLine($"  {entry.EntryName}");
+            if (entries.Count > 20)
+                preview.AppendLine($"  … ещё {entries.Count - 20}");
+        }
+
+        return new AgentPreparedCall
+        {
+            ToolName = AgentToolNames.ExtractArchive,
+            TargetPath = destinationRoot,
+            ResolvedPath = archivePath,
+            SecondaryPath = destinationRoot,
+            Overwrite = overwrite,
+            ArchiveEntries = entries,
+            ArchiveEntryCount = fileCount,
+            ArchiveDirectoryCount = directoryCount,
+            ArchiveTotalBytes = totalBytes,
+            RunningText = $"Распаковывает {archiveName}...",
+            CompletedText = $"Распакован {archiveName}",
+            PreviewText = preview.ToString().TrimEnd()
+        };
+    }
+
+    private AgentPreparedCall PrepareCreateArchive(JsonElement args)
+    {
+        var archivePath = ResolvePath(GetRequiredString(args, "archive", "path", "destination", "output"));
+        if (!archivePath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+            archivePath += ".zip";
+        EnsureAllowedLocation(archivePath);
+        EnsureAllowed(archivePath, isFile: true);
+        if (Directory.Exists(archivePath))
+            throw new AgentToolException($"Путь архива указывает на директорию: {archivePath}");
+
+        var overwrite = GetOptionalBool(args, "overwrite", false);
+        if (File.Exists(archivePath) && !overwrite)
+        {
+            throw new AgentToolException(
+                $"Архив уже существует: {archivePath}. Укажите overwrite=true для перезаписи.");
+        }
+
+        var sources = GetStringList(args, "sources", "source");
+        if (sources.Count == 0)
+            throw new AgentToolException("Укажите хотя бы один файл или папку в параметре sources.");
+
+        var entries = new List<AgentArchivePlanEntry>();
+        var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var fileCount = 0;
+        var directoryCount = 0;
+        long totalBytes = 0;
+
+        foreach (var rawSource in sources)
+        {
+            var source = ResolvePath(rawSource);
+            EnsureAllowedLocation(source);
+            if (File.Exists(source))
+            {
+                EnsureAllowed(source, isFile: true);
+                if (source.Equals(archivePath, StringComparison.OrdinalIgnoreCase))
+                    throw new AgentToolException("Нельзя упаковать архив сам в себя.");
+                var length = new FileInfo(source).Length;
+                AddArchivePlanEntry(
+                    entries,
+                    seenNames,
+                    Path.GetFileName(source),
+                    source,
+                    isDirectory: false,
+                    length,
+                    ref fileCount,
+                    ref directoryCount,
+                    ref totalBytes);
+            }
+            else if (Directory.Exists(source))
+            {
+                EnsureAllowed(source, isFile: false);
+                if (IsUnderDirectory(archivePath, source))
+                    throw new AgentToolException("Архив нельзя создавать внутри упаковываемой папки.");
+                var rootName = Path.GetFileName(Path.TrimEndingDirectorySeparator(source));
+                if (string.IsNullOrEmpty(rootName)) rootName = "root";
+                AddArchivePlanEntry(
+                    entries,
+                    seenNames,
+                    rootName + "/",
+                    source,
+                    isDirectory: true,
+                    length: 0,
+                    ref fileCount,
+                    ref directoryCount,
+                    ref totalBytes);
+                EnumerateArchiveSources(
+                    source,
+                    rootName,
+                    entries,
+                    seenNames,
+                    ref fileCount,
+                    ref directoryCount,
+                    ref totalBytes);
+            }
+            else
+            {
+                throw new AgentToolException($"Исходный путь не найден: {source}");
+            }
+        }
+
+        var archiveName = Path.GetFileName(archivePath);
+        var preview = new StringBuilder();
+        preview.AppendLine($"Архив: {GetDisplayPath(archivePath)}");
+        preview.AppendLine($"Элементов: {fileCount} файлов, {directoryCount} папок");
+        preview.AppendLine($"Общий размер: {FormatByteSize(totalBytes)}");
+        preview.AppendLine($"Перезапись: {(overwrite ? "да" : "нет")}");
+        preview.AppendLine("Будет упаковано:");
+        foreach (var entry in entries.Take(20))
+            preview.AppendLine($"  {entry.EntryName}");
+        if (entries.Count > 20)
+            preview.AppendLine($"  … ещё {entries.Count - 20}");
+
+        return new AgentPreparedCall
+        {
+            ToolName = AgentToolNames.CreateArchive,
+            TargetPath = archivePath,
+            ResolvedPath = archivePath,
+            Overwrite = overwrite,
+            ArchiveEntries = entries,
+            ArchiveEntryCount = fileCount,
+            ArchiveDirectoryCount = directoryCount,
+            ArchiveTotalBytes = totalBytes,
+            RunningText = $"Создаёт архив {archiveName}...",
+            CompletedText = $"Создан архив {archiveName}",
+            PreviewText = preview.ToString().TrimEnd()
+        };
+    }
+
+    private AgentPreparedCall PrepareReadImage(JsonElement args)
+    {
+        var target = ResolvePath(GetRequiredString(args, "path", "file", "image"));
+        EnsureAllowedLocation(target);
+        if (Directory.Exists(target))
+            throw new AgentToolException($"Путь указывает на директорию: {target}");
+        if (!File.Exists(target))
+            throw new AgentToolException($"Файл не найден: {target}");
+        EnsureAllowed(target, isFile: true);
+
+        if (!AttachmentService.TryGetImageMimeType(target, out var mime))
+        {
+            throw new AgentToolException(
+                "Формат изображения не поддерживается. Доступны: .png, .jpg, .jpeg, .webp, .gif.");
+        }
+
+        long length;
+        try
+        {
+            length = new FileInfo(target).Length;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new AgentToolException($"Не удалось получить доступ к изображению: {ex.Message}");
+        }
+
+        if (length <= 0)
+            throw new AgentToolException("Файл изображения пуст.");
+        if (length > AttachmentService.MaxImageBytes)
+        {
+            throw new AgentToolException(
+                $"Изображение слишком большое ({FormatByteSize(length)}). Максимум: " +
+                $"{FormatByteSize(AttachmentService.MaxImageBytes)}.");
+        }
+
+        if (!LooksLikeImageFile(target))
+            throw new AgentToolException($"Файл не является корректным изображением: {target}");
+
+        var name = Path.GetFileName(target);
+        var display = GetDisplayPath(target);
+        if (!_supportsVision)
+        {
+            return new AgentPreparedCall
+            {
+                ToolName = AgentToolNames.ReadImage,
+                TargetPath = target,
+                ResolvedPath = target,
+                VisionUnsupported = true,
+                RunningText = $"Читает изображение {name}...",
+                CompletedText = $"Изображение {name} не передано (Vision отключён)",
+                PreviewText = $"Файл: {display}\nТип: {mime}\nРазмер: {FormatByteSize(length)}\n" +
+                              "Модель не поддерживает просмотр изображений (Vision отключён в настройках профиля)."
+            };
+        }
+
+        return new AgentPreparedCall
+        {
+            ToolName = AgentToolNames.ReadImage,
+            TargetPath = target,
+            ResolvedPath = target,
+            ImagePath = target,
+            RunningText = $"Читает изображение {name}...",
+            CompletedText = $"Прочитано изображение {name}",
+            PreviewText = $"Файл: {display}\nТип: {mime}\nРазмер: {FormatByteSize(length)}\n" +
+                          "Изображение будет передано модели."
+        };
+    }
+
     private string ExecuteListFiles(AgentPreparedCall prepared, CancellationToken ct)
     {
         var target = prepared.ResolvedPath!;
@@ -630,6 +1150,560 @@ public sealed partial class AgentToolExecutor
         return $"Файл удалён: {GetDisplayPath(target)}";
     }
 
+    private string ExecuteGetFileInfo(AgentPreparedCall prepared)
+    {
+        var target = prepared.ResolvedPath!;
+        var isFile = File.Exists(target);
+        var isDirectory = Directory.Exists(target);
+        if (!isFile && !isDirectory)
+            throw new AgentToolException($"Путь больше не существует: {target}");
+
+        EnsureAllowed(target, isFile);
+        FileSystemInfo info = isFile ? new FileInfo(target) : new DirectoryInfo(target);
+        var builder = new StringBuilder();
+        builder.AppendLine($"Путь: {GetDisplayPath(target)}");
+        builder.AppendLine($"Тип: {GetFileTypeLabel(target, isDirectory)}");
+        if (isFile)
+        {
+            var length = ((FileInfo)info).Length;
+            builder.AppendLine($"Размер: {FormatByteSize(length)} ({length} байт)");
+        }
+        else
+        {
+            builder.AppendLine("Размер: — (папка)");
+            try
+            {
+                var count = Directory.EnumerateFileSystemEntries(target).Count();
+                builder.AppendLine($"Элементов: {count}");
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // Количество элементов недоступно — не критично.
+            }
+        }
+
+        builder.AppendLine($"Создан: {info.CreationTime:yyyy-MM-dd HH:mm:ss}");
+        builder.AppendLine($"Изменён: {info.LastWriteTime:yyyy-MM-dd HH:mm:ss}");
+        return builder.ToString().TrimEnd();
+    }
+
+    private string ExecuteCreateDirectory(AgentPreparedCall prepared)
+    {
+        var target = prepared.ResolvedPath!;
+        try
+        {
+            Directory.CreateDirectory(target);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new AgentToolException($"Не удалось создать папку: {ex.Message}");
+        }
+
+        return $"Папка создана: {GetDisplayPath(target)}";
+    }
+
+    private string ExecuteCopyFile(AgentPreparedCall prepared)
+    {
+        var source = prepared.ResolvedPath!;
+        var destination = prepared.SecondaryPath!;
+        try
+        {
+            if (File.Exists(destination) && !prepared.Overwrite)
+                throw new AgentToolException($"Файл назначения уже существует: {destination}");
+            var directory = Path.GetDirectoryName(destination);
+            if (!string.IsNullOrEmpty(directory))
+                Directory.CreateDirectory(directory);
+            File.Copy(source, destination, prepared.Overwrite);
+            var size = new FileInfo(destination).Length;
+            return $"Файл скопирован: {GetDisplayPath(source)} → {GetDisplayPath(destination)}\n" +
+                   $"Размер: {FormatByteSize(size)}";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new AgentToolException($"Не удалось скопировать файл: {ex.Message}");
+        }
+    }
+
+    private string ExecuteMoveFile(AgentPreparedCall prepared)
+    {
+        var source = prepared.ResolvedPath!;
+        var destination = prepared.SecondaryPath!;
+        try
+        {
+            var isDirectory = prepared.IsDirectoryOperation || Directory.Exists(source);
+            var directory = Path.GetDirectoryName(destination);
+            if (!string.IsNullOrEmpty(directory))
+                Directory.CreateDirectory(directory);
+
+            if (isDirectory)
+            {
+                if (File.Exists(destination) || Directory.Exists(destination))
+                    throw new AgentToolException($"Папка назначения уже существует: {destination}");
+                Directory.Move(source, destination);
+                return $"Папка перемещена: {GetDisplayPath(source)} → {GetDisplayPath(destination)}";
+            }
+
+            if (File.Exists(destination) && !prepared.Overwrite)
+                throw new AgentToolException($"Файл назначения уже существует: {destination}");
+            File.Move(source, destination, prepared.Overwrite);
+            return $"Файл перемещён: {GetDisplayPath(source)} → {GetDisplayPath(destination)}";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new AgentToolException($"Не удалось переместить: {ex.Message}");
+        }
+    }
+
+    private string ExecuteListArchive(AgentPreparedCall prepared)
+    {
+        var target = prepared.ResolvedPath!;
+        try
+        {
+            using var archive = ZipFile.OpenRead(target);
+            var lines = new List<string>();
+            long totalBytes = 0;
+            var shown = 0;
+            foreach (var entry in archive.Entries)
+            {
+                if (shown >= MaxArchiveListEntries)
+                {
+                    lines.Add($"… (показано не более {MaxArchiveListEntries} элементов)");
+                    break;
+                }
+
+                var isDirectory = entry.FullName.EndsWith('/') || entry.FullName.EndsWith('\\');
+                if (isDirectory)
+                {
+                    lines.Add($"{entry.FullName} (папка)");
+                }
+                else
+                {
+                    totalBytes += entry.Length;
+                    lines.Add(FormatEntry(entry.FullName, entry.Length));
+                }
+
+                shown++;
+            }
+
+            if (lines.Count == 0)
+                return $"Архив {GetDisplayPath(target)} пуст.";
+
+            var builder = new StringBuilder();
+            builder.AppendLine($"Архив: {GetDisplayPath(target)}");
+            builder.AppendLine($"Элементов: {archive.Entries.Count}, общий размер: {FormatByteSize(totalBytes)}");
+            foreach (var line in lines)
+                builder.AppendLine(line);
+            return builder.ToString().TrimEnd();
+        }
+        catch (InvalidDataException ex)
+        {
+            throw new AgentToolException($"Не удалось открыть архив: {ex.Message}");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new AgentToolException($"Не удалось прочитать архив: {ex.Message}");
+        }
+    }
+
+    private string ExecuteExtractArchive(AgentPreparedCall prepared, CancellationToken ct)
+    {
+        var archivePath = prepared.ResolvedPath!;
+        var destinationRoot = prepared.SecondaryPath!;
+        var entries = prepared.ArchiveEntries ?? new List<AgentArchivePlanEntry>();
+        try
+        {
+            Directory.CreateDirectory(destinationRoot);
+            using var archive = ZipFile.OpenRead(archivePath);
+            var extractedFiles = 0;
+            var extractedDirectories = 0;
+
+            foreach (var plan in entries)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (plan.IsDirectory)
+                {
+                    Directory.CreateDirectory(plan.FullPath);
+                    extractedDirectories++;
+                    continue;
+                }
+
+                if (plan.Index < 0 || plan.Index >= archive.Entries.Count)
+                    throw new AgentToolException("Структура архива изменилась во время распаковки.");
+                if (!prepared.Overwrite && File.Exists(plan.FullPath))
+                    throw new AgentToolException($"Файл уже существует: {plan.FullPath}");
+
+                var directory = Path.GetDirectoryName(plan.FullPath);
+                if (!string.IsNullOrEmpty(directory))
+                    Directory.CreateDirectory(directory);
+                var entry = archive.Entries[plan.Index];
+                using var input = entry.Open();
+                using var output = new FileStream(
+                    plan.FullPath,
+                    prepared.Overwrite ? FileMode.Create : FileMode.CreateNew,
+                    FileAccess.Write,
+                    FileShare.None);
+                input.CopyTo(output);
+                extractedFiles++;
+            }
+
+            return $"Архив распакован: {GetDisplayPath(archivePath)} → {GetDisplayPath(destinationRoot)}\n" +
+                   $"Файлов: {extractedFiles}, папок: {extractedDirectories}";
+        }
+        catch (InvalidDataException ex)
+        {
+            throw new AgentToolException($"Не удалось распаковать архив: {ex.Message}");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new AgentToolException($"Не удалось распаковать архив: {ex.Message}");
+        }
+    }
+
+    private string ExecuteCreateArchive(AgentPreparedCall prepared, CancellationToken ct)
+    {
+        var archivePath = prepared.ResolvedPath!;
+        var entries = prepared.ArchiveEntries ?? new List<AgentArchivePlanEntry>();
+        var created = false;
+        try
+        {
+            var directory = Path.GetDirectoryName(archivePath);
+            if (!string.IsNullOrEmpty(directory))
+                Directory.CreateDirectory(directory);
+
+            var mode = prepared.Overwrite ? FileMode.Create : FileMode.CreateNew;
+            using var stream = new FileStream(archivePath, mode, FileAccess.Write, FileShare.None);
+            created = true;
+            using var archive = new ZipArchive(stream, ZipArchiveMode.Create);
+            var count = 0;
+
+            foreach (var plan in entries)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (plan.IsDirectory)
+                {
+                    archive.CreateEntry(plan.EntryName, CompressionLevel.Optimal);
+                    count++;
+                    continue;
+                }
+
+                if (!File.Exists(plan.FullPath))
+                    throw new AgentToolException($"Файл не найден: {plan.FullPath}");
+                var entry = archive.CreateEntry(plan.EntryName, CompressionLevel.Optimal);
+                try
+                {
+                    entry.LastWriteTime = File.GetLastWriteTime(plan.FullPath);
+                }
+                catch (ArgumentOutOfRangeException)
+                {
+                    // ZIP не поддерживает даты вне диапазона 1980–2107.
+                }
+
+                using var input = File.OpenRead(plan.FullPath);
+                using var output = entry.Open();
+                input.CopyTo(output);
+                count++;
+            }
+
+            var size = new FileInfo(archivePath).Length;
+            return $"Архив создан: {GetDisplayPath(archivePath)}\n" +
+                   $"Элементов: {count}, размер: {FormatByteSize(size)}";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            if (created && !prepared.Overwrite)
+            {
+                try
+                {
+                    if (File.Exists(archivePath)) File.Delete(archivePath);
+                }
+                catch (Exception cleanupEx) when (cleanupEx is IOException or UnauthorizedAccessException)
+                {
+                    // Не удалось удалить частично созданный архив.
+                }
+            }
+
+            throw new AgentToolException($"Не удалось создать архив: {ex.Message}");
+        }
+    }
+
+    private string ExecuteReadImage(AgentPreparedCall prepared)
+    {
+        var target = prepared.ResolvedPath!;
+        var display = GetDisplayPath(target);
+        if (prepared.VisionUnsupported || !_supportsVision)
+        {
+            return "Модель не поддерживает просмотр изображений (Vision отключён в настройках активного профиля). " +
+                   $"Файл «{display}» не передан модели.";
+        }
+
+        try
+        {
+            var info = new FileInfo(target);
+            if (!info.Exists)
+                throw new AgentToolException($"Файл не найден: {target}");
+            if (info.Length <= 0)
+                throw new AgentToolException("Файл изображения пуст.");
+            if (info.Length > AttachmentService.MaxImageBytes)
+                throw new AgentToolException($"Изображение слишком большое: {FormatByteSize(info.Length)}.");
+            if (!AttachmentService.TryGetImageMimeType(target, out var mime))
+                throw new AgentToolException("Формат изображения не поддерживается.");
+
+            var data = File.ReadAllBytes(target);
+            if (!AttachmentService.LooksLikeImage(data, Path.GetExtension(target)))
+                throw new AgentToolException("Файл не является корректным изображением.");
+
+            return $"Изображение прочитано: {display}\nТип: {mime}\n" +
+                   $"Размер: {FormatByteSize(data.Length)}\nИзображение передано модели для анализа.";
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new AgentToolException($"Не удалось прочитать изображение: {ex.Message}");
+        }
+    }
+
+    private static string FormatByteSize(long size)
+    {
+        if (size < 1024) return $"{size} Б";
+        if (size < 1024L * 1024) return $"{size / 1024.0:0.#} КБ";
+        if (size < 1024L * 1024 * 1024) return $"{size / (1024.0 * 1024):0.#} МБ";
+        return $"{size / (1024.0 * 1024 * 1024):0.#} ГБ";
+    }
+
+    private static string GetFileTypeLabel(string path, bool isDirectory)
+    {
+        if (isDirectory) return "Папка";
+        if (AttachmentService.TryGetImageMimeType(path, out var mime))
+            return $"Изображение ({mime})";
+        var extension = Path.GetExtension(path);
+        if (string.IsNullOrWhiteSpace(extension)) return "Файл";
+        if (extension.Equals(".zip", StringComparison.OrdinalIgnoreCase)) return "Архив ZIP";
+        return $"Файл ({extension.TrimStart('.').ToUpperInvariant()})";
+    }
+
+    private static void EnsureZipExtension(string path)
+    {
+        if (!path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
+            throw new AgentToolException("Поддерживаются только .zip архивы.");
+    }
+
+    private static bool LooksLikeImageFile(string path)
+    {
+        try
+        {
+            using var stream = File.OpenRead(path);
+            var buffer = new byte[16];
+            var read = stream.Read(buffer, 0, buffer.Length);
+            if (read < buffer.Length)
+                Array.Resize(ref buffer, read);
+            return AttachmentService.LooksLikeImage(buffer, Path.GetExtension(path));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
+    private bool IsAllowedRootDirectory(string path)
+    {
+        var normalized = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        return _allowedDirectories.Any(directory =>
+            string.Equals(
+                Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory)),
+                normalized,
+                StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static List<string> GetStringList(JsonElement args, params string[] names)
+    {
+        var result = new List<string>();
+        foreach (var name in names)
+        {
+            if (!args.TryGetProperty(name, out var value)) continue;
+            if (value.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in value.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.String) continue;
+                    var text = item.GetString();
+                    if (!string.IsNullOrWhiteSpace(text))
+                        result.Add(text);
+                }
+            }
+            else if (value.ValueKind == JsonValueKind.String)
+            {
+                var text = value.GetString();
+                if (!string.IsNullOrWhiteSpace(text))
+                    result.Add(text);
+            }
+
+            if (result.Count > 0) break;
+        }
+
+        return result;
+    }
+
+    private static bool TryResolveArchiveEntryTarget(string destinationRoot, string entryName, out string fullPath)
+    {
+        fullPath = "";
+        if (string.IsNullOrWhiteSpace(entryName)) return false;
+        var normalized = entryName.Replace('\\', '/');
+        if (normalized.StartsWith('/') || Path.IsPathRooted(normalized)) return false;
+        if (normalized.Length >= 2 && normalized[1] == ':') return false;
+
+        var segments = normalized
+            .Split('/', StringSplitOptions.RemoveEmptyEntries)
+            .Where(segment => segment != ".")
+            .ToArray();
+        if (segments.Length == 0) return false;
+        if (segments.Any(segment => segment == "..")) return false;
+
+        try
+        {
+            var combined = Path.Combine(
+                destinationRoot,
+                string.Join(Path.DirectorySeparatorChar, segments));
+            var resolved = Path.GetFullPath(combined);
+            if (!IsUnderDirectory(resolved, destinationRoot)) return false;
+            fullPath = resolved;
+            return true;
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
+    }
+
+    private static void AddArchivePlanEntry(
+        List<AgentArchivePlanEntry> entries,
+        HashSet<string> seenNames,
+        string entryName,
+        string fullPath,
+        bool isDirectory,
+        long length,
+        ref int fileCount,
+        ref int directoryCount,
+        ref long totalBytes)
+    {
+        if (entries.Count >= MaxArchiveEntries)
+            throw new AgentToolException($"В архиве слишком много элементов (максимум {MaxArchiveEntries}).");
+
+        var normalizedName = entryName.Replace('\\', '/');
+        if (isDirectory && !normalizedName.EndsWith('/'))
+            normalizedName += "/";
+        if (!seenNames.Add(normalizedName))
+            throw new AgentToolException($"Дублирующееся имя в архиве: {normalizedName}");
+
+        if (isDirectory)
+        {
+            directoryCount++;
+        }
+        else
+        {
+            fileCount++;
+            totalBytes += length;
+            if (totalBytes > MaxArchiveTotalBytes)
+            {
+                throw new AgentToolException(
+                    $"Суммарный размер файлов превышает {FormatByteSize(MaxArchiveTotalBytes)}.");
+            }
+        }
+
+        entries.Add(new AgentArchivePlanEntry
+        {
+            EntryName = normalizedName,
+            FullPath = fullPath,
+            IsDirectory = isDirectory,
+            Length = length
+        });
+    }
+
+    private void EnumerateArchiveSources(
+        string directory,
+        string entryPrefix,
+        List<AgentArchivePlanEntry> entries,
+        HashSet<string> seenNames,
+        ref int fileCount,
+        ref int directoryCount,
+        ref long totalBytes)
+    {
+        List<string> children;
+        try
+        {
+            children = Directory.EnumerateFileSystemEntries(directory, "*", SearchOption.TopDirectoryOnly)
+                .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new AgentToolException($"Не удалось прочитать папку {GetDisplayPath(directory)}: {ex.Message}");
+        }
+
+        foreach (var child in children)
+        {
+            FileAttributes attributes;
+            try
+            {
+                attributes = File.GetAttributes(child);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                continue;
+            }
+
+            if ((attributes & FileAttributes.ReparsePoint) != 0) continue;
+            var root = FindContainingRoot(child) ?? directory;
+            if (IsExcluded(child, root)) continue;
+
+            var childName = Path.GetFileName(child);
+            var entryName = entryPrefix + "/" + childName;
+            if (Directory.Exists(child))
+            {
+                AddArchivePlanEntry(
+                    entries,
+                    seenNames,
+                    entryName + "/",
+                    child,
+                    isDirectory: true,
+                    length: 0,
+                    ref fileCount,
+                    ref directoryCount,
+                    ref totalBytes);
+                EnumerateArchiveSources(
+                    child,
+                    entryName,
+                    entries,
+                    seenNames,
+                    ref fileCount,
+                    ref directoryCount,
+                    ref totalBytes);
+            }
+            else if (File.Exists(child))
+            {
+                if (!IsIncluded(child, root)) continue;
+                long length;
+                try
+                {
+                    length = new FileInfo(child).Length;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    continue;
+                }
+
+                AddArchivePlanEntry(
+                    entries,
+                    seenNames,
+                    entryName,
+                    child,
+                    isDirectory: false,
+                    length,
+                    ref fileCount,
+                    ref directoryCount,
+                    ref totalBytes);
+            }
+        }
+    }
+
     private string GetDefaultRoot()
     {
         if (_allowedDirectories.Count > 0)
@@ -693,6 +1767,16 @@ public sealed partial class AgentToolExecutor
 
     private void EnsureAllowed(string fullPath, bool isFile)
     {
+        var relativeRoot = EnsureAllowedLocation(fullPath);
+        if (isFile && _includePatterns.Count > 0 && !IsIncluded(fullPath, relativeRoot))
+        {
+            throw new AgentToolException(
+                $"Файл не соответствует правилам включения — {fullPath}");
+        }
+    }
+
+    private string EnsureAllowedLocation(string fullPath)
+    {
         var root = FindContainingRoot(fullPath);
         var exactAllowedFile = _allowedFiles.Contains(fullPath, StringComparer.OrdinalIgnoreCase);
         if (root is null && !exactAllowedFile)
@@ -712,11 +1796,7 @@ public sealed partial class AgentToolExecutor
             }
         }
 
-        if (isFile && _includePatterns.Count > 0 && !IsIncluded(fullPath, relativeRoot))
-        {
-            throw new AgentToolException(
-                $"Файл не соответствует правилам включения — {fullPath}");
-        }
+        return relativeRoot;
     }
 
     private bool IsIncluded(string fullPath, string root)

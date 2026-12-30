@@ -47,6 +47,8 @@ public static class ContextUsageEstimator
                     {
                         messageChars += step.Arguments.Length;
                         messageChars += step.Result.Length;
+                        if (!string.IsNullOrWhiteSpace(step.ImagePath))
+                            attachmentChars += 4000;
                     }
                 }
 

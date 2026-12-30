@@ -47,6 +47,27 @@ public static class AttachmentService
         return ImageMimeTypes.ContainsKey(Path.GetExtension(fileName));
     }
 
+    public static bool TryGetImageMimeType(string fileName, out string mimeType)
+    {
+        return ImageMimeTypes.TryGetValue(Path.GetExtension(fileName), out mimeType!);
+    }
+
+    public static bool LooksLikeImage(byte[] data, string extension)
+    {
+        if (data.Length < 4) return false;
+
+        return extension.ToLowerInvariant() switch
+        {
+            ".png" => data[0] == 0x89 && data[1] == 0x50 && data[2] == 0x4E && data[3] == 0x47,
+            ".jpg" or ".jpeg" => data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF,
+            ".gif" => data[0] == 'G' && data[1] == 'I' && data[2] == 'F' && data[3] == '8',
+            ".webp" => data.Length >= 12
+                        && data[0] == 'R' && data[1] == 'I' && data[2] == 'F' && data[3] == 'F'
+                        && data[8] == 'W' && data[9] == 'E' && data[10] == 'B' && data[11] == 'P',
+            _ => false
+        };
+    }
+
     public static async Task<AttachmentLoadResult> LoadFileAsync(
         IStorageFile file,
         CancellationToken ct = default)
@@ -214,22 +235,6 @@ public static class AttachmentService
                || lower.Contains("cannot")
                || lower.Contains("expected a string")
                || lower.Contains("image_url");
-    }
-
-    private static bool LooksLikeImage(byte[] data, string extension)
-    {
-        if (data.Length < 4) return false;
-
-        return extension.ToLowerInvariant() switch
-        {
-            ".png" => data[0] == 0x89 && data[1] == 0x50 && data[2] == 0x4E && data[3] == 0x47,
-            ".jpg" or ".jpeg" => data[0] == 0xFF && data[1] == 0xD8 && data[2] == 0xFF,
-            ".gif" => data[0] == 'G' && data[1] == 'I' && data[2] == 'F' && data[3] == '8',
-            ".webp" => data.Length >= 12
-                        && data[0] == 'R' && data[1] == 'I' && data[2] == 'F' && data[3] == 'F'
-                        && data[8] == 'W' && data[9] == 'E' && data[10] == 'B' && data[11] == 'P',
-            _ => false
-        };
     }
 
     private static string BuildFence(string content)

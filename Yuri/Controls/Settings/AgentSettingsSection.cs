@@ -29,7 +29,15 @@ public class AgentSettingsSection : ISettingsCategory
         (AgentToolNames.ReadSkill, "read_skill — загрузка навыка"),
         (AgentToolNames.WriteFile, "write_file — создание/перезапись файла"),
         (AgentToolNames.EditFile, "edit_file — редактирование файла"),
-        (AgentToolNames.DeleteFile, "delete_file — удаление файла")
+        (AgentToolNames.DeleteFile, "delete_file — удаление файла"),
+        (AgentToolNames.GetFileInfo, "get_file_info — сведения о файле/папке"),
+        (AgentToolNames.CreateDirectory, "create_directory — создание папки"),
+        (AgentToolNames.CopyFile, "copy_file — копирование файла"),
+        (AgentToolNames.MoveFile, "move_file — перемещение/переименование"),
+        (AgentToolNames.ListArchive, "list_archive — просмотр .zip архива"),
+        (AgentToolNames.ExtractArchive, "extract_archive — распаковка .zip архива"),
+        (AgentToolNames.CreateArchive, "create_archive — создание .zip архива"),
+        (AgentToolNames.ReadImage, "read_image — чтение изображения")
     };
 
     private readonly AgentSettings _settings;
@@ -94,6 +102,7 @@ public class AgentSettingsSection : ISettingsCategory
             .Select(pair => pair.Key)
             .ToList();
         _settings.DefaultSkillsInitialized = true;
+        _settings.PolicyVersion = AgentSettings.CurrentPolicyVersion;
 
         _settings.AllowedDirectories = _settings.AllowedDirectories
             .Where(path => !string.IsNullOrWhiteSpace(path))

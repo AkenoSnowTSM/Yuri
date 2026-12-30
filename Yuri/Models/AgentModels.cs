@@ -33,6 +33,14 @@ public static class AgentToolNames
     public const string WriteFile = "write_file";
     public const string EditFile = "edit_file";
     public const string DeleteFile = "delete_file";
+    public const string GetFileInfo = "get_file_info";
+    public const string CreateDirectory = "create_directory";
+    public const string CopyFile = "copy_file";
+    public const string MoveFile = "move_file";
+    public const string ListArchive = "list_archive";
+    public const string ExtractArchive = "extract_archive";
+    public const string CreateArchive = "create_archive";
+    public const string ReadImage = "read_image";
 
     public static readonly string[] All =
     {
@@ -42,7 +50,15 @@ public static class AgentToolNames
         ReadSkill,
         WriteFile,
         EditFile,
-        DeleteFile
+        DeleteFile,
+        GetFileInfo,
+        CreateDirectory,
+        CopyFile,
+        MoveFile,
+        ListArchive,
+        ExtractArchive,
+        CreateArchive,
+        ReadImage
     };
 
     public static readonly string[] SafeDefault =
@@ -50,7 +66,10 @@ public static class AgentToolNames
         ListFiles,
         ReadFile,
         SearchText,
-        ReadSkill
+        ReadSkill,
+        GetFileInfo,
+        ListArchive,
+        ReadImage
     };
 }
 
@@ -65,6 +84,7 @@ public class AgentToolStep
     public AgentToolStatus Status { get; set; } = AgentToolStatus.Pending;
     public string Summary { get; set; } = "";
     public string? TargetPath { get; set; }
+    public string? ImagePath { get; set; }
     public string? Diff { get; set; }
     public int AddedLines { get; set; }
     public int RemovedLines { get; set; }
@@ -83,6 +103,7 @@ public class AgentToolStep
             Status = Status,
             Summary = Summary,
             TargetPath = TargetPath,
+            ImagePath = ImagePath,
             Diff = Diff,
             AddedLines = AddedLines,
             RemovedLines = RemovedLines,

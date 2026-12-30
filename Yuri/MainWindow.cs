@@ -1619,7 +1619,11 @@ public class MainWindow : Window
     {
         const int MaxAgentSteps = 20;
         const int MaxEmptyFinalRetries = 2;
-        var executor = new AgentToolExecutor(_settings.Agent, chat);
+        var activeProfile = _settings.Llm.GetActiveProfile();
+        var executor = new AgentToolExecutor(
+            _settings.Agent,
+            chat,
+            supportsVision: activeProfile?.SupportsVision ?? true);
         var skills = SkillService.GetEnabledSkills(chat, _settings.Agent);
         var systemPromptSuffix = AgentToolCatalog.BuildSystemPromptSuffix(skills);
         var tools = AgentToolCatalog.GetDefinitionsForAgent();
@@ -1830,6 +1834,7 @@ public class MainWindow : Window
             step.Status = AgentToolStatus.Completed;
             step.Result = result;
             step.Summary = prepared.CompletedText;
+            step.ImagePath = prepared.ImagePath;
             panel.ApplyStep(step);
         }
         catch (OperationCanceledException)

@@ -84,6 +84,22 @@ public sealed class SettingsStore
         settings.Agent ??= new AgentSettings();
         settings.Agent.ManualAutoApproveTools ??= AgentToolNames.SafeDefault.ToList();
         settings.Agent.AutopilotConfirmTools ??= new();
+        if (settings.Agent.PolicyVersion < AgentSettings.CurrentPolicyVersion)
+        {
+            var addedSafeTools = new[]
+            {
+                AgentToolNames.GetFileInfo,
+                AgentToolNames.ListArchive,
+                AgentToolNames.ReadImage
+            };
+            foreach (var tool in addedSafeTools)
+            {
+                if (!settings.Agent.ManualAutoApproveTools.Contains(tool, StringComparer.OrdinalIgnoreCase))
+                    settings.Agent.ManualAutoApproveTools.Add(tool);
+            }
+
+            settings.Agent.PolicyVersion = AgentSettings.CurrentPolicyVersion;
+        }
         settings.Agent.AllowedDirectories ??= new();
         settings.Agent.IncludePatterns ??= new();
         settings.Agent.ExcludePatterns ??= new()

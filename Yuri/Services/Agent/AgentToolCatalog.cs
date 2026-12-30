@@ -104,6 +104,114 @@ public static class AgentToolCatalog
               },
               "required": ["path"]
             }
+            """),
+        new(
+            AgentToolNames.GetFileInfo,
+            "Возвращает метаданные файла или папки: тип, размер, даты создания и изменения.",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "path": { "type": "string", "description": "Путь к файлу или папке." }
+              },
+              "required": ["path"]
+            }
+            """),
+        new(
+            AgentToolNames.CreateDirectory,
+            "Создаёт новую папку в разрешённой директории (включая недостающие родительские папки).",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "path": { "type": "string", "description": "Путь к создаваемой папке." }
+              },
+              "required": ["path"]
+            }
+            """),
+        new(
+            AgentToolNames.CopyFile,
+            "Копирует файл в разрешённую директорию.",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "source": { "type": "string", "description": "Путь к исходному файлу." },
+                "destination": { "type": "string", "description": "Путь к новому файлу." },
+                "overwrite": { "type": "boolean", "description": "Перезаписать файл назначения, если он существует." }
+              },
+              "required": ["source", "destination"]
+            }
+            """),
+        new(
+            AgentToolNames.MoveFile,
+            "Перемещает или переименовывает файл либо папку в разрешённой директории.",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "source": { "type": "string", "description": "Путь к исходному файлу или папке." },
+                "destination": { "type": "string", "description": "Новый путь файла или папки." },
+                "overwrite": { "type": "boolean", "description": "Перезаписать существующий файл назначения." }
+              },
+              "required": ["source", "destination"]
+            }
+            """),
+        new(
+            AgentToolNames.ListArchive,
+            "Показывает список файлов и их размеры внутри .zip архива без распаковки.",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "path": { "type": "string", "description": "Путь к .zip архиву." }
+              },
+              "required": ["path"]
+            }
+            """),
+        new(
+            AgentToolNames.ExtractArchive,
+            "Распаковывает .zip архив в целевую папку с защитой от выхода за её пределы.",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "path": { "type": "string", "description": "Путь к .zip архиву." },
+                "destination": { "type": "string", "description": "Папка для распаковки. Если не указана — папка рядом с архивом." },
+                "overwrite": { "type": "boolean", "description": "Перезаписывать существующие файлы." }
+              },
+              "required": ["path"]
+            }
+            """),
+        new(
+            AgentToolNames.CreateArchive,
+            "Упаковывает указанные файлы или папки в .zip архив.",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "archive": { "type": "string", "description": "Путь к создаваемому .zip архиву." },
+                "sources": {
+                  "type": "array",
+                  "items": { "type": "string" },
+                  "description": "Файлы или папки для упаковки."
+                },
+                "overwrite": { "type": "boolean", "description": "Перезаписать существующий архив." }
+              },
+              "required": ["archive", "sources"]
+            }
+            """),
+        new(
+            AgentToolNames.ReadImage,
+            "Читает локальное изображение (PNG, JPEG, WebP, GIF) из разрешённой директории и передаёт его модели для анализа.",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "path": { "type": "string", "description": "Путь к файлу изображения." }
+              },
+              "required": ["path"]
+            }
             """)
     };
 
@@ -121,6 +229,7 @@ public static class AgentToolCatalog
         builder.AppendLine("- Перед изменением файла прочитай его и вноси минимальные точные правки.");
         builder.AppendLine("- Если инструмент вернул ошибку или пользователь отклонил действие, учти это и продолжи решение.");
         builder.AppendLine("- Не выдумывай содержимое файлов: проверяй его через read_file и search_text.");
+        builder.AppendLine("- Для изображений используй read_image, для архивов — list_archive, extract_archive и create_archive.");
         builder.AppendLine();
         builder.AppendLine("## Доступные навыки");
         builder.AppendLine("Полную инструкцию навыка можно загрузить инструментом read_skill по его id.");
@@ -173,6 +282,14 @@ public static class AgentPolicy
             AgentToolNames.WriteFile => "Создание/перезапись файла",
             AgentToolNames.EditFile => "Редактирование файла",
             AgentToolNames.DeleteFile => "Удаление файла",
+            AgentToolNames.GetFileInfo => "Сведения о файле",
+            AgentToolNames.CreateDirectory => "Создание папки",
+            AgentToolNames.CopyFile => "Копирование файла",
+            AgentToolNames.MoveFile => "Перемещение/переименование",
+            AgentToolNames.ListArchive => "Просмотр архива",
+            AgentToolNames.ExtractArchive => "Распаковка архива",
+            AgentToolNames.CreateArchive => "Создание архива",
+            AgentToolNames.ReadImage => "Просмотр изображения",
             _ => toolName
         };
     }
