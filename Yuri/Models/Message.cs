@@ -8,6 +8,7 @@ public enum MessageRole { User, Assistant, System }
 
 public class Message
 {
+    public long Id { get; set; }
     public MessageRole Role { get; init; }
     public string Content { get; set; } = "";
 }

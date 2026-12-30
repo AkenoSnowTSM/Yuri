@@ -8,6 +8,7 @@ using Avalonia.Media;
 using Yuri.Controls;
 using Yuri.Models;
 using Yuri.Services;
+using Yuri.Storage;
 using Yuri.Styles;
 
 namespace Yuri;
@@ -35,6 +36,7 @@ public class MainWindow : Window
     private const int MaxChatTitleLength = 30;
 
     private readonly IChatTransport _transport;
+    private readonly ChatStore _store;
     private readonly List<ChatSession> _chats = new();
     private ChatSession _activeChat = null!;
     private CancellationTokenSource? _cts;
@@ -48,24 +50,43 @@ public class MainWindow : Window
     private Button _historyToggle = null!;
     private TextBlock _chatTitle = null!;
 
-    public MainWindow() : this(new EchoTransport())
+    public MainWindow() : this(new EchoTransport(), new ChatStore())
     {
     }
 
-    public MainWindow(IChatTransport transport)
+    public MainWindow(IChatTransport transport) : this(transport, new ChatStore())
+    {
+    }
+
+    public MainWindow(IChatTransport transport, ChatStore store)
     {
         _transport = transport;
+        _store = store;
 
-        var initialChat = new ChatSession { Title = DefaultChatTitle };
-        _chats.Add(initialChat);
-        _activeChat = initialChat;
+        LoadChats();
 
         ConfigureWindow();
         Content = BuildUi();
         AddHandler(PointerPressedEvent, OnWindowPointerPressed, RoutingStrategies.Tunnel);
+        Closing += (_, _) => CancelCurrentRequest();
+        Closed += (_, _) => _store.Dispose();
 
         RefreshHistoryPanel();
         ShowChat(_activeChat);
+    }
+
+    private void LoadChats()
+    {
+        _chats.AddRange(_store.LoadChats());
+
+        if (_chats.Count == 0)
+        {
+            var initialChat = new ChatSession { Title = DefaultChatTitle };
+            _chats.Add(initialChat);
+            _store.SaveChat(initialChat);
+        }
+
+        _activeChat = _chats.OrderByDescending(chat => chat.IsPinned).First();
     }
 
     private void ConfigureWindow()
@@ -259,12 +280,21 @@ public class MainWindow : Window
             UpdateChatTitleFromMessage(chat, text);
 
             var userMessage = AddMessage(chat, MessageRole.User, text);
+            _store.AddMessage(chat, userMessage);
             AppendBubble(userMessage);
 
             var assistantMessage = AddMessage(chat, MessageRole.Assistant, "");
+            _store.AddMessage(chat, assistantMessage);
             var bubble = AppendBubble(assistantMessage);
 
-            await StreamResponseAsync(chat, assistantMessage, bubble, cts.Token);
+            try
+            {
+                await StreamResponseAsync(chat, assistantMessage, bubble, cts.Token);
+            }
+            finally
+            {
+                _store.UpdateMessage(assistantMessage);
+            }
         }
         catch (OperationCanceledException)
         {
@@ -312,6 +342,7 @@ public class MainWindow : Window
             ? title
             : $"{title[..MaxChatTitleLength]}…";
 
+        _store.SaveChat(chat);
         RefreshHistoryPanel();
         if (ReferenceEquals(chat, _activeChat))
             _chatTitle.Text = chat.Title;
@@ -375,6 +406,7 @@ public class MainWindow : Window
         var chat = new ChatSession { Title = DefaultChatTitle };
         _chats.Insert(0, chat);
         _activeChat = chat;
+        _store.SaveChat(chat);
 
         RefreshHistoryPanel();
         ShowChat(chat);
@@ -390,12 +422,14 @@ public class MainWindow : Window
             CancelCurrentRequest();
 
         _chats.Remove(chat);
+        _store.DeleteChat(chat.Id);
 
         if (_chats.Count == 0)
         {
             var newChat = new ChatSession { Title = DefaultChatTitle };
             _chats.Add(newChat);
             _activeChat = newChat;
+            _store.SaveChat(newChat);
             RefreshHistoryPanel();
             ShowChat(newChat);
             return;
@@ -413,6 +447,7 @@ public class MainWindow : Window
     private void OnPinToggleRequested(ChatSession chat)
     {
         chat.IsPinned = !chat.IsPinned;
+        _store.SaveChat(chat);
         RefreshHistoryPanel();
     }
 

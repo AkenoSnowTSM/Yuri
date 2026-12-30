@@ -1,0 +1,174 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using Microsoft.Data.Sqlite;
+using Yuri.Models;
+
+namespace Yuri.Storage;
+
+public sealed class ChatStore : IDisposable
+{
+    public static string DataDirectory =>
+        Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "Yuri",
+            "YuriAI");
+
+    public static string DatabasePath => Path.Combine(DataDirectory, "yuriai.db");
+
+    private readonly SqliteConnection _connection;
+    private bool _disposed;
+
+    public ChatStore(string? databasePath = null)
+    {
+        var path = databasePath ?? DatabasePath;
+        var directory = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(directory))
+            Directory.CreateDirectory(directory);
+
+        _connection = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = path,
+            ForeignKeys = true
+        }.ToString());
+        _connection.Open();
+        EnsureSchema();
+    }
+
+    public List<ChatSession> LoadChats()
+    {
+        var chats = new Dictionary<Guid, ChatSession>();
+        var ordered = new List<ChatSession>();
+
+        using (var command = _connection.CreateCommand())
+        {
+            command.CommandText =
+                "SELECT id, title, is_pinned, created_at FROM chats ORDER BY created_at DESC;";
+            using var reader = command.ExecuteReader();
+            while (reader.Read())
+            {
+                if (!Guid.TryParse(reader.GetString(0), out var id)) continue;
+
+                var chat = new ChatSession
+                {
+                    Id = id,
+                    Title = reader.GetString(1),
+                    IsPinned = reader.GetInt64(2) != 0,
+                    CreatedAt = DateTime.Parse(
+                        reader.GetString(3),
+                        CultureInfo.InvariantCulture,
+                        DateTimeStyles.RoundtripKind)
+                };
+                chats[id] = chat;
+                ordered.Add(chat);
+            }
+        }
+
+        using (var command = _connection.CreateCommand())
+        {
+            command.CommandText = "SELECT chat_id, id, role, content FROM messages ORDER BY id;";
+            using var reader = command.ExecuteReader();
+            while (reader.Read())
+            {
+                if (!Guid.TryParse(reader.GetString(0), out var chatId)) continue;
+                if (!chats.TryGetValue(chatId, out var chat)) continue;
+
+                chat.Messages.Add(new Message
+                {
+                    Id = reader.GetInt64(1),
+                    Role = ParseRole(reader.GetString(2)),
+                    Content = reader.GetString(3)
+                });
+            }
+        }
+
+        return ordered;
+    }
+
+    public void SaveChat(ChatSession chat)
+    {
+        using var command = _connection.CreateCommand();
+        command.CommandText = """
+            INSERT INTO chats (id, title, is_pinned, created_at)
+            VALUES ($id, $title, $is_pinned, $created_at)
+            ON CONFLICT(id) DO UPDATE SET
+                title = excluded.title,
+                is_pinned = excluded.is_pinned;
+            """;
+        command.Parameters.AddWithValue("$id", chat.Id.ToString());
+        command.Parameters.AddWithValue("$title", chat.Title);
+        command.Parameters.AddWithValue("$is_pinned", chat.IsPinned ? 1 : 0);
+        command.Parameters.AddWithValue(
+            "$created_at",
+            chat.CreatedAt.ToString("O", CultureInfo.InvariantCulture));
+        command.ExecuteNonQuery();
+    }
+
+    public void DeleteChat(Guid chatId)
+    {
+        using var command = _connection.CreateCommand();
+        command.CommandText = "DELETE FROM chats WHERE id = $id;";
+        command.Parameters.AddWithValue("$id", chatId.ToString());
+        command.ExecuteNonQuery();
+    }
+
+    public void AddMessage(ChatSession chat, Message message)
+    {
+        using var command = _connection.CreateCommand();
+        command.CommandText =
+            "INSERT INTO messages (chat_id, role, content) VALUES ($chat_id, $role, $content) RETURNING id;";
+        command.Parameters.AddWithValue("$chat_id", chat.Id.ToString());
+        command.Parameters.AddWithValue("$role", message.Role.ToString());
+        command.Parameters.AddWithValue("$content", message.Content);
+        message.Id = Convert.ToInt64(command.ExecuteScalar());
+    }
+
+    public void UpdateMessage(Message message)
+    {
+        if (_disposed) return;
+
+        using var command = _connection.CreateCommand();
+        command.CommandText = "UPDATE messages SET content = $content WHERE id = $id;";
+        command.Parameters.AddWithValue("$id", message.Id);
+        command.Parameters.AddWithValue("$content", message.Content);
+        command.ExecuteNonQuery();
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+
+        _disposed = true;
+        _connection.Dispose();
+    }
+
+    private void EnsureSchema()
+    {
+        using var command = _connection.CreateCommand();
+        command.CommandText = """
+            CREATE TABLE IF NOT EXISTS chats (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                is_pinned INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS messages (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                chat_id TEXT NOT NULL,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL,
+                FOREIGN KEY (chat_id) REFERENCES chats(id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_messages_chat_id ON messages(chat_id);
+            """;
+        command.ExecuteNonQuery();
+    }
+
+    private static MessageRole ParseRole(string value)
+    {
+        return Enum.TryParse<MessageRole>(value, out var role) ? role : MessageRole.Assistant;
+    }
+}
