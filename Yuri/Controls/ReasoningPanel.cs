@@ -9,6 +9,7 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Yuri.Controls.Markdown;
 using Yuri.Styles;
 
 namespace Yuri.Controls;
@@ -23,8 +24,9 @@ public sealed class ReasoningPanel : StackPanel
     private readonly Button _headerButton;
     private readonly TextBlock _headerText;
     private readonly Border _bodyContainer;
-    private readonly SelectableTextBlock _bodyText;
+    private readonly MarkdownView _bodyView;
     private readonly Stopwatch _stopwatch = new();
+    private string _reasoningText = "";
     private bool _isStreaming;
     private bool _isHovered;
     private TimeSpan? _duration;
@@ -68,20 +70,16 @@ public sealed class ReasoningPanel : StackPanel
             ApplyHeaderColors();
         };
 
-        _bodyText = new SelectableTextBlock
-        {
-            Text = "",
-            TextWrapping = TextWrapping.Wrap,
-            Foreground = AppTheme.SecondaryForeground,
-            FontSize = 12,
-            SelectionBrush = AppTheme.AccentBrush,
-            SelectionForegroundBrush = AppTheme.AccentForeground
-        };
-        AutomationProperties.SetAutomationId(_bodyText, "Reasoning.Body");
+        _bodyView = new MarkdownView(
+            AppTheme.SecondaryForeground,
+            12,
+            AppTheme.AccentBrush,
+            AppTheme.AccentForeground);
+        AutomationProperties.SetAutomationId(_bodyView, "Reasoning.Body");
 
         _bodyContainer = new Border
         {
-            Child = _bodyText,
+            Child = _bodyView,
             Background = AppTheme.InputBackground,
             BorderBrush = AppTheme.AccentBrush,
             BorderThickness = new Thickness(2, 0, 0, 0),
@@ -97,11 +95,11 @@ public sealed class ReasoningPanel : StackPanel
 
     public bool IsExpanded { get; private set; }
 
-    public bool HasReasoning => !string.IsNullOrEmpty(_bodyText.Text);
+    public bool HasReasoning => !string.IsNullOrEmpty(_reasoningText);
 
     public TimeSpan? Duration => _duration;
 
-    public string ReasoningText => _bodyText.Text ?? "";
+    public string ReasoningText => _reasoningText;
 
     public void AppendStreaming(string chunk)
     {
@@ -115,7 +113,9 @@ public sealed class ReasoningPanel : StackPanel
             _stopwatch.Restart();
         }
 
-        _bodyText.Text = (_bodyText.Text ?? "") + chunk;
+        _reasoningText += chunk;
+        if (IsExpanded)
+            _bodyView.SetMarkdown(_reasoningText);
         UpdateHeader();
     }
 
@@ -126,6 +126,8 @@ public sealed class ReasoningPanel : StackPanel
         _stopwatch.Stop();
         _isStreaming = false;
         _duration = _stopwatch.Elapsed;
+        if (IsExpanded)
+            _bodyView.Flush(_reasoningText);
         UpdateHeader();
     }
 
@@ -138,6 +140,8 @@ public sealed class ReasoningPanel : StackPanel
         }
 
         CompleteStreaming();
+        if (IsExpanded)
+            _bodyView.Flush(_reasoningText);
         UpdateHeader();
     }
 
@@ -152,7 +156,9 @@ public sealed class ReasoningPanel : StackPanel
         IsVisible = true;
         _isStreaming = false;
         _duration = duration;
-        _bodyText.Text = reasoning;
+        _reasoningText = reasoning;
+        if (IsExpanded)
+            _bodyView.SetMarkdown(_reasoningText, immediate: true);
         UpdateHeader();
     }
 
@@ -160,6 +166,8 @@ public sealed class ReasoningPanel : StackPanel
     {
         IsExpanded = !IsExpanded;
         _bodyContainer.IsVisible = IsExpanded;
+        if (IsExpanded)
+            _bodyView.SetMarkdown(_reasoningText, immediate: true);
         UpdateHeader();
     }
 

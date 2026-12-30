@@ -25,6 +25,13 @@ public static class AppTheme
     public static readonly IBrush ErrorBubbleBackground = CreateBrush("#3A2A2E");
     public static readonly IBrush UserBubbleBackground = AccentBrush;
     public static readonly IBrush AssistantBubbleBackground = SurfaceElevated;
+    public static readonly IBrush CodeBlockBackground = CreateBrush("#1B1B21");
+    public static readonly IBrush CodeBlockHeaderBackground = CreateBrush("#25252C");
+    public static readonly IBrush InlineCodeBackground = CreateBrush("#2A2A32");
+    public static readonly IBrush BlockquoteBackground = CreateBrush("#2B2B32");
+    public static readonly IBrush LinkBrush = AccentBrush;
+    public static readonly IBrush LinkHoverBrush = AccentHoverBrush;
+    public static readonly FontFamily CodeFontFamily = new("Cascadia Mono, Consolas, Courier New");
 
     public static void Apply(Application app)
     {

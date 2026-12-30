@@ -7,6 +7,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.VisualTree;
 using Yuri.Controls;
+using Yuri.Controls.Markdown;
 using Yuri.Controls.Settings;
 using Yuri.Models;
 using Yuri.Models.Settings;
@@ -428,25 +429,32 @@ public class MainWindow : Window
         MessageView view,
         CancellationToken ct)
     {
-        await foreach (var chunk in _transport.SendAsync(chat.Messages, ct))
+        try
         {
-            if (!string.IsNullOrEmpty(chunk.Reasoning))
+            await foreach (var chunk in _transport.SendAsync(chat.Messages, ct))
             {
-                assistantMessage.Reasoning += chunk.Reasoning;
-                if (view.Reasoning is not null)
+                if (!string.IsNullOrEmpty(chunk.Reasoning))
                 {
-                    view.Reasoning.AppendStreaming(chunk.Reasoning);
-                    if (view.Reasoning.IsExpanded)
-                        _scroll.ScrollToEnd();
+                    assistantMessage.Reasoning += chunk.Reasoning;
+                    if (view.Reasoning is not null)
+                    {
+                        view.Reasoning.AppendStreaming(chunk.Reasoning);
+                        if (view.Reasoning.IsExpanded)
+                            _scroll.ScrollToEnd();
+                    }
+                }
+
+                if (!string.IsNullOrEmpty(chunk.Content))
+                {
+                    view.Reasoning?.CompleteStreaming();
+                    assistantMessage.Content += chunk.Content;
+                    view.Markdown?.SetMarkdown(assistantMessage.Content);
                 }
             }
-
-            if (!string.IsNullOrEmpty(chunk.Content))
-            {
-                view.Reasoning?.CompleteStreaming();
-                assistantMessage.Content += chunk.Content;
-                view.TextBlock.Text = assistantMessage.Content;
-            }
+        }
+        finally
+        {
+            view.Markdown?.Flush(assistantMessage.Content);
         }
     }
 
@@ -654,14 +662,29 @@ public class MainWindow : Window
     {
         var isUser = message.Role == MessageRole.User;
 
-        var textBlock = new SelectableTextBlock
+        SelectableTextBlock? textBlock = null;
+        MarkdownView? markdown = null;
+        if (isUser)
         {
-            Text = message.Content,
-            TextWrapping = TextWrapping.Wrap,
-            Foreground = isUser ? AppTheme.AccentForeground : AppTheme.Foreground,
-            SelectionBrush = isUser ? AppTheme.AccentForeground : AppTheme.AccentBrush,
-            SelectionForegroundBrush = isUser ? AppTheme.AccentHoverBrush : AppTheme.AccentForeground
-        };
+            textBlock = new SelectableTextBlock
+            {
+                Text = message.Content,
+                TextWrapping = TextWrapping.Wrap,
+                Foreground = AppTheme.AccentForeground,
+                SelectionBrush = AppTheme.AccentForeground,
+                SelectionForegroundBrush = AppTheme.AccentHoverBrush
+            };
+        }
+        else
+        {
+            markdown = new MarkdownView(
+                AppTheme.Foreground,
+                14,
+                AppTheme.AccentBrush,
+                AppTheme.AccentForeground);
+            Avalonia.Automation.AutomationProperties.SetAutomationId(markdown, "Message.Assistant");
+            markdown.SetMarkdown(message.Content, immediate: true);
+        }
 
         ReasoningPanel? reasoning = null;
         if (!isUser)
@@ -683,7 +706,10 @@ public class MainWindow : Window
         };
         if (reasoning is not null)
             content.Children.Add(reasoning);
-        content.Children.Add(textBlock);
+        if (markdown is not null)
+            content.Children.Add(markdown);
+        else if (textBlock is not null)
+            content.Children.Add(textBlock);
 
         var bubble = new Border
         {
@@ -701,21 +727,28 @@ public class MainWindow : Window
         _messages.Children.Add(bubble);
         if (scrollToEnd)
             _scroll.ScrollToEnd();
-        return new MessageView(bubble, textBlock, reasoning);
+        return new MessageView(bubble, textBlock, markdown, reasoning);
     }
 
     private sealed class MessageView
     {
-        public MessageView(Border bubble, SelectableTextBlock textBlock, ReasoningPanel? reasoning)
+        public MessageView(
+            Border bubble,
+            SelectableTextBlock? textBlock,
+            MarkdownView? markdown,
+            ReasoningPanel? reasoning)
         {
             Bubble = bubble;
             TextBlock = textBlock;
+            Markdown = markdown;
             Reasoning = reasoning;
         }
 
         public Border Bubble { get; }
 
-        public SelectableTextBlock TextBlock { get; }
+        public SelectableTextBlock? TextBlock { get; }
+
+        public MarkdownView? Markdown { get; }
 
         public ReasoningPanel? Reasoning { get; }
     }
