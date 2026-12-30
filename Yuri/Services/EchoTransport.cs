@@ -8,7 +8,7 @@ namespace Yuri.Services;
 
 public class EchoTransport : IChatTransport
 {
-    public async IAsyncEnumerable<string> SendAsync(
+    public async IAsyncEnumerable<ChatStreamChunk> SendAsync(
         IReadOnlyList<Message> history,
         [EnumeratorCancellation] CancellationToken ct = default)
     {
@@ -19,7 +19,7 @@ public class EchoTransport : IChatTransport
         {
             ct.ThrowIfCancellationRequested();
             await Task.Delay(80, ct);
-            yield return chunk;
+            yield return ChatStreamChunk.FromContent(chunk);
         }
     }
 

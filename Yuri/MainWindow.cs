@@ -5,6 +5,7 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.VisualTree;
 using Yuri.Controls;
 using Yuri.Controls.Settings;
 using Yuri.Models;
@@ -370,24 +371,27 @@ public class MainWindow : Window
 
             var assistantMessage = AddMessage(chat, MessageRole.Assistant, "");
             _store.AddMessage(chat, assistantMessage);
-            var bubble = AppendBubble(assistantMessage);
+            var view = AppendBubble(assistantMessage);
 
             try
             {
-                await StreamResponseAsync(chat, assistantMessage, bubble, cts.Token);
+                await StreamResponseAsync(chat, assistantMessage, view, cts.Token);
+                FinishReasoning(assistantMessage, view);
                 _store.UpdateMessage(assistantMessage);
             }
             catch (OperationCanceledException)
             {
-                if (string.IsNullOrEmpty(assistantMessage.Content))
-                    RemovePlaceholder(chat, assistantMessage, bubble);
+                FinishReasoning(assistantMessage, view);
+                if (HasNoContent(assistantMessage))
+                    RemovePlaceholder(chat, assistantMessage, view.Bubble);
                 else
                     _store.UpdateMessage(assistantMessage);
             }
             catch (Exception ex)
             {
-                if (string.IsNullOrEmpty(assistantMessage.Content))
-                    RemovePlaceholder(chat, assistantMessage, bubble);
+                FinishReasoning(assistantMessage, view);
+                if (HasNoContent(assistantMessage))
+                    RemovePlaceholder(chat, assistantMessage, view.Bubble);
                 else
                     _store.UpdateMessage(assistantMessage);
 
@@ -421,16 +425,44 @@ public class MainWindow : Window
     private async Task StreamResponseAsync(
         ChatSession chat,
         Message assistantMessage,
-        Border bubble,
+        MessageView view,
         CancellationToken ct)
     {
-        var textBlock = (SelectableTextBlock)bubble.Child!;
-
         await foreach (var chunk in _transport.SendAsync(chat.Messages, ct))
         {
-            assistantMessage.Content += chunk;
-            textBlock.Text = assistantMessage.Content;
+            if (!string.IsNullOrEmpty(chunk.Reasoning))
+            {
+                assistantMessage.Reasoning += chunk.Reasoning;
+                if (view.Reasoning is not null)
+                {
+                    view.Reasoning.AppendStreaming(chunk.Reasoning);
+                    if (view.Reasoning.IsExpanded)
+                        _scroll.ScrollToEnd();
+                }
+            }
+
+            if (!string.IsNullOrEmpty(chunk.Content))
+            {
+                view.Reasoning?.CompleteStreaming();
+                assistantMessage.Content += chunk.Content;
+                view.TextBlock.Text = assistantMessage.Content;
+            }
         }
+    }
+
+    private static bool HasNoContent(Message message)
+    {
+        return string.IsNullOrEmpty(message.Content) && string.IsNullOrEmpty(message.Reasoning);
+    }
+
+    private static void FinishReasoning(Message message, MessageView view)
+    {
+        var panel = view.Reasoning;
+        if (panel is null || !panel.HasReasoning) return;
+
+        panel.Finish();
+        if (panel.Duration is TimeSpan duration)
+            message.ReasoningDurationMs = (long)Math.Round(duration.TotalMilliseconds);
     }
 
     private void RemovePlaceholder(ChatSession chat, Message message, Border bubble)
@@ -614,11 +646,11 @@ public class MainWindow : Window
 
     private void ClearSelection()
     {
-        foreach (var block in _messages.Children.OfType<Border>().Select(border => border.Child).OfType<SelectableTextBlock>())
+        foreach (var block in _messages.GetVisualDescendants().OfType<SelectableTextBlock>())
             block.ClearSelection();
     }
 
-    private Border AppendBubble(Message message, bool scrollToEnd = true)
+    private MessageView AppendBubble(Message message, bool scrollToEnd = true)
     {
         var isUser = message.Role == MessageRole.User;
 
@@ -631,9 +663,31 @@ public class MainWindow : Window
             SelectionForegroundBrush = isUser ? AppTheme.AccentHoverBrush : AppTheme.AccentForeground
         };
 
+        ReasoningPanel? reasoning = null;
+        if (!isUser)
+        {
+            reasoning = new ReasoningPanel();
+            if (!string.IsNullOrEmpty(message.Reasoning))
+            {
+                reasoning.SetCompleted(
+                    message.Reasoning,
+                    message.ReasoningDurationMs is long durationMs
+                        ? TimeSpan.FromMilliseconds(durationMs)
+                        : null);
+            }
+        }
+
+        var content = new StackPanel
+        {
+            Orientation = Orientation.Vertical
+        };
+        if (reasoning is not null)
+            content.Children.Add(reasoning);
+        content.Children.Add(textBlock);
+
         var bubble = new Border
         {
-            Child = textBlock,
+            Child = content,
             Margin = new Thickness(BubbleMargin),
             Padding = new Thickness(BubblePadding),
             Background = isUser
@@ -647,6 +701,22 @@ public class MainWindow : Window
         _messages.Children.Add(bubble);
         if (scrollToEnd)
             _scroll.ScrollToEnd();
-        return bubble;
+        return new MessageView(bubble, textBlock, reasoning);
+    }
+
+    private sealed class MessageView
+    {
+        public MessageView(Border bubble, SelectableTextBlock textBlock, ReasoningPanel? reasoning)
+        {
+            Bubble = bubble;
+            TextBlock = textBlock;
+            Reasoning = reasoning;
+        }
+
+        public Border Bubble { get; }
+
+        public SelectableTextBlock TextBlock { get; }
+
+        public ReasoningPanel? Reasoning { get; }
     }
 }

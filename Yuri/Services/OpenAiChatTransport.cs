@@ -33,7 +33,7 @@ public sealed class OpenAiChatTransport : IChatTransport
         _settingsProvider = settingsProvider;
     }
 
-    public async IAsyncEnumerable<string> SendAsync(
+    public async IAsyncEnumerable<ChatStreamChunk> SendAsync(
         IReadOnlyList<Message> history,
         [EnumeratorCancellation] CancellationToken ct = default)
     {
@@ -86,9 +86,11 @@ public sealed class OpenAiChatTransport : IChatTransport
             if (data.Length == 0) continue;
             if (data == "[DONE]") break;
 
-            var chunk = TryExtractDeltaContent(data);
-            if (!string.IsNullOrEmpty(chunk))
-                yield return chunk;
+            var delta = TryExtractDelta(data);
+            if (!string.IsNullOrEmpty(delta.Reasoning))
+                yield return ChatStreamChunk.FromReasoning(delta.Reasoning);
+            if (!string.IsNullOrEmpty(delta.Content))
+                yield return ChatStreamChunk.FromContent(delta.Content);
         }
     }
 
@@ -215,23 +217,76 @@ public sealed class OpenAiChatTransport : IChatTransport
             .ToList();
     }
 
-    private static string? TryExtractDeltaContent(string data)
+    private static readonly string[] ReasoningDetailTextProperties =
+    {
+        "text", "summary", "content", "reasoning"
+    };
+
+    private static (string? Content, string? Reasoning) TryExtractDelta(string data)
     {
         try
         {
             using var document = JsonDocument.Parse(data);
-            if (!document.RootElement.TryGetProperty("choices", out var choices)) return null;
-            if (choices.ValueKind != JsonValueKind.Array || choices.GetArrayLength() == 0) return null;
+            if (!document.RootElement.TryGetProperty("choices", out var choices)) return (null, null);
+            if (choices.ValueKind != JsonValueKind.Array || choices.GetArrayLength() == 0) return (null, null);
 
             var first = choices[0];
-            if (!first.TryGetProperty("delta", out var delta)) return null;
-            if (!delta.TryGetProperty("content", out var content)) return null;
-            return content.ValueKind == JsonValueKind.String ? content.GetString() : null;
+            if (!first.TryGetProperty("delta", out var delta) || delta.ValueKind != JsonValueKind.Object)
+                return (null, null);
+
+            var content = TryGetString(delta, "content");
+
+            var reasoning = TryGetString(delta, "reasoning_content");
+            if (string.IsNullOrEmpty(reasoning))
+                reasoning = TryGetString(delta, "reasoning");
+            if (string.IsNullOrEmpty(reasoning))
+                reasoning = TryExtractReasoningDetails(delta);
+
+            return (content, reasoning);
         }
         catch (JsonException)
         {
-            return null;
+            return (null, null);
         }
+    }
+
+    private static string? TryGetString(JsonElement element, string propertyName)
+    {
+        if (!element.TryGetProperty(propertyName, out var value)) return null;
+        return value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+    }
+
+    private static string? TryExtractReasoningDetails(JsonElement delta)
+    {
+        if (!delta.TryGetProperty("reasoning_details", out var details)) return null;
+
+        if (details.ValueKind == JsonValueKind.String)
+            return details.GetString();
+
+        if (details.ValueKind != JsonValueKind.Array) return null;
+
+        var builder = new StringBuilder();
+        foreach (var item in details.EnumerateArray())
+        {
+            if (item.ValueKind == JsonValueKind.String)
+            {
+                builder.Append(item.GetString());
+                continue;
+            }
+
+            if (item.ValueKind != JsonValueKind.Object) continue;
+
+            foreach (var propertyName in ReasoningDetailTextProperties)
+            {
+                var text = TryGetString(item, propertyName);
+                if (string.IsNullOrEmpty(text)) continue;
+
+                builder.Append(text);
+                break;
+            }
+        }
+
+        return builder.Length > 0 ? builder.ToString() : null;
     }
 
     private static string BuildErrorMessage(int statusCode, string body)

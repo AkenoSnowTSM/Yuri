@@ -63,7 +63,8 @@ public sealed class ChatStore : IDisposable
 
         using (var command = _connection.CreateCommand())
         {
-            command.CommandText = "SELECT chat_id, id, role, content FROM messages ORDER BY id;";
+            command.CommandText =
+                "SELECT chat_id, id, role, content, reasoning, reasoning_duration_ms FROM messages ORDER BY id;";
             using var reader = command.ExecuteReader();
             while (reader.Read())
             {
@@ -74,7 +75,9 @@ public sealed class ChatStore : IDisposable
                 {
                     Id = reader.GetInt64(1),
                     Role = ParseRole(reader.GetString(2)),
-                    Content = reader.GetString(3)
+                    Content = reader.GetString(3),
+                    Reasoning = reader.IsDBNull(4) ? "" : reader.GetString(4),
+                    ReasoningDurationMs = reader.IsDBNull(5) ? null : reader.GetInt64(5)
                 });
             }
         }
@@ -113,10 +116,13 @@ public sealed class ChatStore : IDisposable
     {
         using var command = _connection.CreateCommand();
         command.CommandText =
-            "INSERT INTO messages (chat_id, role, content) VALUES ($chat_id, $role, $content) RETURNING id;";
+            "INSERT INTO messages (chat_id, role, content, reasoning, reasoning_duration_ms) " +
+            "VALUES ($chat_id, $role, $content, $reasoning, $reasoning_duration_ms) RETURNING id;";
         command.Parameters.AddWithValue("$chat_id", chat.Id.ToString());
         command.Parameters.AddWithValue("$role", message.Role.ToString());
         command.Parameters.AddWithValue("$content", message.Content);
+        command.Parameters.AddWithValue("$reasoning", message.Reasoning);
+        command.Parameters.AddWithValue("$reasoning_duration_ms", (object?)message.ReasoningDurationMs ?? DBNull.Value);
         message.Id = Convert.ToInt64(command.ExecuteScalar());
     }
 
@@ -125,9 +131,13 @@ public sealed class ChatStore : IDisposable
         if (_disposed) return;
 
         using var command = _connection.CreateCommand();
-        command.CommandText = "UPDATE messages SET content = $content WHERE id = $id;";
+        command.CommandText =
+            "UPDATE messages SET content = $content, reasoning = $reasoning, " +
+            "reasoning_duration_ms = $reasoning_duration_ms WHERE id = $id;";
         command.Parameters.AddWithValue("$id", message.Id);
         command.Parameters.AddWithValue("$content", message.Content);
+        command.Parameters.AddWithValue("$reasoning", message.Reasoning);
+        command.Parameters.AddWithValue("$reasoning_duration_ms", (object?)message.ReasoningDurationMs ?? DBNull.Value);
         command.ExecuteNonQuery();
     }
 
@@ -165,11 +175,39 @@ public sealed class ChatStore : IDisposable
                 chat_id TEXT NOT NULL,
                 role TEXT NOT NULL,
                 content TEXT NOT NULL,
+                reasoning TEXT NOT NULL DEFAULT '',
+                reasoning_duration_ms INTEGER NULL,
                 FOREIGN KEY (chat_id) REFERENCES chats(id) ON DELETE CASCADE
             );
 
             CREATE INDEX IF NOT EXISTS idx_messages_chat_id ON messages(chat_id);
             """;
+        command.ExecuteNonQuery();
+        EnsureMessageColumns();
+    }
+
+    private void EnsureMessageColumns()
+    {
+        var columns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        using (var command = _connection.CreateCommand())
+        {
+            command.CommandText = "PRAGMA table_info(messages);";
+            using var reader = command.ExecuteReader();
+            while (reader.Read())
+                columns.Add(reader.GetString(1));
+        }
+
+        if (!columns.Contains("reasoning"))
+            ExecuteNonQuery("ALTER TABLE messages ADD COLUMN reasoning TEXT NOT NULL DEFAULT '';");
+
+        if (!columns.Contains("reasoning_duration_ms"))
+            ExecuteNonQuery("ALTER TABLE messages ADD COLUMN reasoning_duration_ms INTEGER NULL;");
+    }
+
+    private void ExecuteNonQuery(string sql)
+    {
+        using var command = _connection.CreateCommand();
+        command.CommandText = sql;
         command.ExecuteNonQuery();
     }
 

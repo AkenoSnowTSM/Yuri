@@ -11,4 +11,6 @@ public class Message
     public long Id { get; set; }
     public MessageRole Role { get; init; }
     public string Content { get; set; } = "";
+    public string Reasoning { get; set; } = "";
+    public long? ReasoningDurationMs { get; set; }
 }
