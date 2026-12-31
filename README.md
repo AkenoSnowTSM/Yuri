@@ -18,3 +18,13 @@
 * [.NET SDK](https://microsoft.com "Скачать .NET SDK") (10.0 или выше)
 
 После запуска откройте **Настройки**, укажите URL эндпоинта (по умолчанию `https://routerai.ru`) и ваш API-ключ.
+
+### Скриншоты
+
+![1](Yuri/readme/1.png)
+![2](Yuri/readme/2.png)
+![3](Yuri/readme/3.png)
+![4](Yuri/readme/4.png)
+![5](Yuri/readme/5.png)
+![6](Yuri/readme/6.png)
+![7](Yuri/readme/7.png)
