@@ -41,6 +41,15 @@ public sealed class FileMutation
     public bool Recursive { get; init; }
     public bool Overwrite { get; init; }
     public IReadOnlyList<string> AffectedPaths { get; init; } = Array.Empty<string>();
+    public IReadOnlyList<string> DirectoryPaths { get; init; } = Array.Empty<string>();
+    public IReadOnlyList<FileSnapshotOperation> Operations { get; init; } = Array.Empty<FileSnapshotOperation>();
+}
+
+public sealed class FileSnapshotOperation
+{
+    public string? SourcePath { get; set; }
+    public string? DestinationPath { get; set; }
+    public bool IsDirectory { get; set; }
 }
 
 public sealed class FileSnapshotEntry
@@ -57,6 +66,12 @@ public sealed class FileSnapshot
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public string ToolName { get; set; } = "";
     public FileMutationKind Kind { get; set; }
+    public string? SourcePath { get; set; }
+    public string? DestinationPath { get; set; }
+    public bool IsDirectory { get; set; }
+    public bool Recursive { get; set; }
+    public bool Overwrite { get; set; }
+    public List<FileSnapshotOperation> Operations { get; set; } = new();
     public List<FileSnapshotEntry> Entries { get; set; } = new();
 }
 
@@ -96,7 +111,13 @@ public sealed class FileSnapshotStore : IFileSnapshotRecorder
             Id = snapshotId,
             CreatedAt = DateTime.UtcNow,
             ToolName = mutation.ToolName,
-            Kind = mutation.Kind
+            Kind = mutation.Kind,
+            SourcePath = NormalizePathOrNull(mutation.SourcePath),
+            DestinationPath = NormalizePathOrNull(mutation.DestinationPath),
+            IsDirectory = mutation.IsDirectory,
+            Recursive = mutation.Recursive,
+            Overwrite = mutation.Overwrite,
+            Operations = BuildOperations(mutation)
         };
 
         try
@@ -117,7 +138,7 @@ public sealed class FileSnapshotStore : IFileSnapshotRecorder
                     {
                         OriginalPath = path,
                         Existed = false,
-                        IsDirectory = mutation.IsDirectory
+                        IsDirectory = InferMissingIsDirectory(path, paths, mutation)
                     });
                     continue;
                 }
@@ -187,32 +208,268 @@ public sealed class FileSnapshotStore : IFileSnapshotRecorder
                 DeletePath(entry.OriginalPath);
 
             foreach (var entry in snapshot.Entries)
-            {
-                if (!entry.Existed) continue;
-
-                var backupFull = string.IsNullOrWhiteSpace(entry.BackupRelativePath)
-                    ? null
-                    : Path.Combine(snapshotDirectory, entry.BackupRelativePath!);
-                if (backupFull is null) continue;
-
-                if (entry.IsDirectory)
-                {
-                    if (Directory.Exists(backupFull))
-                        CopyDirectoryRecursive(backupFull, entry.OriginalPath);
-                }
-                else if (File.Exists(backupFull))
-                {
-                    var parent = Path.GetDirectoryName(entry.OriginalPath);
-                    if (!string.IsNullOrEmpty(parent))
-                        Directory.CreateDirectory(parent);
-                    File.Copy(backupFull, entry.OriginalPath, overwrite: true);
-                }
-            }
+                RestoreEntryBackup(snapshotDirectory, entry);
         }
         catch (Exception ex) when (ex is not FileNotFoundException)
         {
             throw new IOException(Loc.F("snapshot.error.rollback_failed", ex.Message), ex);
         }
+    }
+
+    /// <summary>
+    /// Подтверждает изменения: убирает указанные записи снимка и удаляет их резервные копии.
+    /// </summary>
+    public void AcceptEntries(string snapshotId, IEnumerable<string> originalPaths)
+    {
+        ArgumentNullException.ThrowIfNull(originalPaths);
+        RemoveEntries(snapshotId, originalPaths, deleteBackups: true);
+    }
+
+    /// <summary>
+    /// Откатывает только указанные записи снимка, затем убирает их из манифеста и удаляет резервные копии.
+    /// </summary>
+    public void RollbackEntries(string snapshotId, IEnumerable<string> originalPaths)
+    {
+        ArgumentNullException.ThrowIfNull(originalPaths);
+        var snapshot = Load(snapshotId)
+            ?? throw new FileNotFoundException(Loc.F("snapshot.error.not_found", snapshotId));
+        var snapshotDirectory = Path.Combine(RootDirectory, snapshotId);
+        var pathSet = NormalizePathSet(originalPaths);
+        var targets = snapshot.Entries
+            .Where(entry => pathSet.Contains(NormalizePath(entry.OriginalPath)))
+            .ToList();
+        if (targets.Count == 0) return;
+
+        try
+        {
+            foreach (var entry in targets)
+                DeletePath(entry.OriginalPath);
+
+            foreach (var entry in targets)
+                RestoreEntryBackup(snapshotDirectory, entry);
+        }
+        catch (Exception ex) when (ex is not FileNotFoundException)
+        {
+            throw new IOException(Loc.F("snapshot.error.rollback_failed", ex.Message), ex);
+        }
+
+        RemoveEntries(snapshotId, pathSet, deleteBackups: true);
+    }
+
+    private void RemoveEntries(string snapshotId, IEnumerable<string> originalPaths, bool deleteBackups)
+    {
+        var snapshot = Load(snapshotId)
+            ?? throw new FileNotFoundException(Loc.F("snapshot.error.not_found", snapshotId));
+        var snapshotDirectory = Path.Combine(RootDirectory, snapshotId);
+        var pathSet = NormalizePathSet(originalPaths);
+        var removed = snapshot.Entries
+            .Where(entry => pathSet.Contains(NormalizePath(entry.OriginalPath)))
+            .ToList();
+        if (removed.Count == 0) return;
+
+        if (deleteBackups)
+        {
+            foreach (var entry in removed)
+                DeleteEntryBackup(snapshotDirectory, entry);
+        }
+
+        snapshot.Entries.RemoveAll(entry => pathSet.Contains(NormalizePath(entry.OriginalPath)));
+        if (snapshot.Entries.Count == 0)
+        {
+            TryDeleteDirectory(snapshotDirectory);
+            return;
+        }
+
+        AtomicFile.WriteAllText(
+            Path.Combine(snapshotDirectory, ManifestFileName),
+            JsonSerializer.Serialize(snapshot, JsonStorage.Options));
+    }
+
+    private static void RestoreEntryBackup(string snapshotDirectory, FileSnapshotEntry entry)
+    {
+        if (!entry.Existed) return;
+
+        var backupFull = ResolveBackupPath(snapshotDirectory, entry.BackupRelativePath);
+        if (backupFull is null) return;
+
+        if (entry.IsDirectory)
+        {
+            if (Directory.Exists(backupFull))
+                CopyDirectoryRecursive(backupFull, entry.OriginalPath);
+        }
+        else if (File.Exists(backupFull))
+        {
+            var parent = Path.GetDirectoryName(entry.OriginalPath);
+            if (!string.IsNullOrEmpty(parent))
+                Directory.CreateDirectory(parent);
+            File.Copy(backupFull, entry.OriginalPath, overwrite: true);
+        }
+    }
+
+    private static void DeleteEntryBackup(string snapshotDirectory, FileSnapshotEntry entry)
+    {
+        var backupFull = ResolveBackupPath(snapshotDirectory, entry.BackupRelativePath);
+        if (backupFull is null) return;
+
+        if (Directory.Exists(backupFull))
+            Directory.Delete(backupFull, recursive: true);
+        else if (File.Exists(backupFull))
+            File.Delete(backupFull);
+    }
+
+    private static string? ResolveBackupPath(string snapshotDirectory, string? relativePath)
+    {
+        if (string.IsNullOrWhiteSpace(relativePath)) return null;
+
+        try
+        {
+            var root = Path.GetFullPath(snapshotDirectory);
+            var fullPath = Path.GetFullPath(Path.Combine(root, relativePath!));
+            return IsSameOrUnder(fullPath, root) ? fullPath : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static List<FileSnapshotOperation> BuildOperations(FileMutation mutation)
+    {
+        if (mutation.Operations is { Count: > 0 })
+        {
+            return mutation.Operations
+                .Select(operation => new FileSnapshotOperation
+                {
+                    SourcePath = NormalizePathOrNull(operation.SourcePath),
+                    DestinationPath = NormalizePathOrNull(operation.DestinationPath),
+                    IsDirectory = operation.IsDirectory
+                })
+                .ToList();
+        }
+
+        var source = NormalizePathOrNull(mutation.SourcePath);
+        var destination = NormalizePathOrNull(mutation.DestinationPath);
+        var isDirectory = mutation.IsDirectory;
+        var operationList = new List<FileSnapshotOperation>();
+        switch (mutation.Kind)
+        {
+            case FileMutationKind.MoveFile:
+            case FileMutationKind.MoveDirectory:
+                if (source is not null || destination is not null)
+                {
+                    operationList.Add(new FileSnapshotOperation
+                    {
+                        SourcePath = source,
+                        DestinationPath = destination,
+                        IsDirectory = isDirectory || mutation.Kind == FileMutationKind.MoveDirectory
+                    });
+                }
+                break;
+            case FileMutationKind.CopyFile:
+            case FileMutationKind.CopyDirectory:
+                operationList.Add(new FileSnapshotOperation
+                {
+                    SourcePath = source,
+                    DestinationPath = destination,
+                    IsDirectory = isDirectory || mutation.Kind == FileMutationKind.CopyDirectory
+                });
+                break;
+            case FileMutationKind.DeleteFile:
+            case FileMutationKind.DeleteDirectory:
+                if (source is not null)
+                {
+                    operationList.Add(new FileSnapshotOperation
+                    {
+                        SourcePath = source,
+                        IsDirectory = isDirectory || mutation.Kind == FileMutationKind.DeleteDirectory
+                    });
+                }
+                break;
+            default:
+                if (destination is not null || source is not null)
+                {
+                    operationList.Add(new FileSnapshotOperation
+                    {
+                        SourcePath = destination is null ? source : null,
+                        DestinationPath = destination ?? source,
+                        IsDirectory = isDirectory
+                    });
+                }
+                break;
+        }
+
+        return operationList;
+    }
+
+    private static bool InferMissingIsDirectory(string path, IReadOnlyList<string> allPaths, FileMutation mutation)
+    {
+        foreach (var directoryPath in mutation.DirectoryPaths)
+        {
+            var normalized = NormalizePathOrNull(directoryPath);
+            if (normalized is not null && string.Equals(path, normalized, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+
+        if (allPaths.Any(other =>
+                !string.Equals(other, path, StringComparison.OrdinalIgnoreCase)
+                && IsSameOrUnder(other, path)))
+        {
+            return true;
+        }
+
+        if (allPaths.Count > 1)
+            return false;
+
+        var isDirectoryKind = mutation.IsDirectory
+                              || mutation.Kind is FileMutationKind.CreateDirectory
+                                  or FileMutationKind.DeleteDirectory
+                                  or FileMutationKind.CopyDirectory
+                                  or FileMutationKind.MoveDirectory
+                                  or FileMutationKind.ExtractArchive
+                                  or FileMutationKind.BatchExtractArchive;
+        if (!isDirectoryKind)
+            return false;
+
+        var source = NormalizePathOrNull(mutation.SourcePath);
+        var destination = NormalizePathOrNull(mutation.DestinationPath);
+        return string.Equals(path, source, StringComparison.OrdinalIgnoreCase)
+               || string.Equals(path, destination, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string? NormalizePathOrNull(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return null;
+        try
+        {
+            return NormalizePath(path!);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static string NormalizePath(string path)
+    {
+        return Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+    }
+
+    private static HashSet<string> NormalizePathSet(IEnumerable<string> paths)
+    {
+        var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var path in paths)
+        {
+            if (string.IsNullOrWhiteSpace(path)) continue;
+            try
+            {
+                result.Add(NormalizePath(path));
+            }
+            catch
+            {
+                // Некорректный путь не может совпасть с записью снимка.
+            }
+        }
+        return result;
     }
 
     private static List<string> NormalizeAffectedPaths(FileMutation mutation)
@@ -244,14 +501,13 @@ public sealed class FileSnapshotStore : IFileSnapshotRecorder
             string fullPath;
             try
             {
-                fullPath = Path.GetFullPath(item);
+                fullPath = NormalizePath(item);
             }
             catch
             {
                 continue;
             }
 
-            fullPath = Path.TrimEndingDirectorySeparator(fullPath);
             if (seen.Add(fullPath))
                 normalized.Add(fullPath);
         }

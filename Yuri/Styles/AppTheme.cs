@@ -29,6 +29,8 @@ public static class AppTheme
     public static readonly IBrush DiffAddedBackground = CreateBrush("#24382C");
     public static readonly IBrush DiffRemovedBrush = CreateBrush("#F08E98");
     public static readonly IBrush DiffRemovedBackground = CreateBrush("#402A2E");
+    public static readonly IBrush MovedBrush = CreateBrush("#9CC7F0");
+    public static readonly IBrush MovedBackground = CreateBrush("#243447");
     public static readonly IBrush ConfirmationBackground = CreateBrush("#26262D");
     public static readonly IBrush UserBubbleBackground = AccentBrush;
     public static readonly IBrush AssistantBubbleBackground = SurfaceElevated;

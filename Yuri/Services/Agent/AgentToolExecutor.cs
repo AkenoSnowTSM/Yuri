@@ -1423,22 +1423,144 @@ public sealed partial class AgentToolExecutor
         if (dryRun) return null;
 
         var affected = new List<string>();
+        var directoryPaths = new List<string>();
+        var operations = new List<FileSnapshotOperation>();
+        var plannedTargets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var simulatedDeleted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
         foreach (var plan in plans)
         {
             if (plan.Error is not null) continue;
             switch (toolName)
             {
                 case AgentToolNames.BatchMoveFiles:
-                    if (!string.IsNullOrEmpty(plan.SourcePath)) affected.Add(plan.SourcePath);
-                    if (!string.IsNullOrEmpty(plan.DestinationPath)) affected.Add(plan.DestinationPath);
-                    break;
                 case AgentToolNames.BatchCopyFiles:
-                    if (!string.IsNullOrEmpty(plan.DestinationPath)) affected.Add(plan.DestinationPath);
+                {
+                    var source = plan.SourcePath;
+                    var destination = plan.DestinationPath;
+                    if (string.IsNullOrEmpty(source) || string.IsNullOrEmpty(destination)) break;
+
+                    var isDirectory = plan.IsDirectory;
+                    var sourceExists = isDirectory ? Directory.Exists(source) : File.Exists(source);
+                    if (!sourceExists) break;
+                    if (toolName == AgentToolNames.BatchCopyFiles && Directory.Exists(destination)) break;
+
+                    var mode = plan.ConflictMode;
+                    var destinationExists = File.Exists(destination)
+                                            || Directory.Exists(destination)
+                                            || plannedTargets.Contains(destination);
+                    var effectiveDestination = destination;
+                    if (destinationExists)
+                    {
+                        if (mode == "skip" || mode == "error") break;
+                        if (mode == "overwrite")
+                        {
+                            if (toolName == AgentToolNames.BatchMoveFiles
+                                && (isDirectory || Directory.Exists(destination)))
+                            {
+                                break;
+                            }
+                        }
+                        else if (mode == "rename")
+                        {
+                            effectiveDestination = GetUniqueBatchFileTargetPath(
+                                destination,
+                                isDirectory,
+                                plannedTargets);
+                        }
+                        else
+                        {
+                            break;
+                        }
+                    }
+
+                    plannedTargets.Add(effectiveDestination);
+                    if (toolName == AgentToolNames.BatchMoveFiles)
+                    {
+                        affected.Add(source);
+                        affected.Add(effectiveDestination);
+                        if (isDirectory)
+                        {
+                            directoryPaths.Add(source);
+                            directoryPaths.Add(effectiveDestination);
+                        }
+                        operations.Add(new FileSnapshotOperation
+                        {
+                            SourcePath = source,
+                            DestinationPath = effectiveDestination,
+                            IsDirectory = isDirectory
+                        });
+                    }
+                    else
+                    {
+                        affected.Add(effectiveDestination);
+                        operations.Add(new FileSnapshotOperation
+                        {
+                            SourcePath = source,
+                            DestinationPath = effectiveDestination,
+                            IsDirectory = isDirectory
+                        });
+                    }
                     break;
+                }
                 case AgentToolNames.BatchDeleteFiles:
-                case AgentToolNames.BatchCreateDirectories:
-                    if (!string.IsNullOrEmpty(plan.SourcePath)) affected.Add(plan.SourcePath);
+                {
+                    var target = plan.SourcePath;
+                    if (string.IsNullOrEmpty(target)) break;
+                    if (Directory.Exists(target) || !File.Exists(target) || simulatedDeleted.Contains(target))
+                        break;
+
+                    simulatedDeleted.Add(target);
+                    affected.Add(target);
+                    operations.Add(new FileSnapshotOperation
+                    {
+                        SourcePath = target,
+                        IsDirectory = false
+                    });
                     break;
+                }
+                case AgentToolNames.BatchCreateDirectories:
+                {
+                    var target = plan.SourcePath;
+                    if (string.IsNullOrEmpty(target)) break;
+
+                    var mode = plan.ConflictMode;
+                    var directoryExists = Directory.Exists(target) || plannedTargets.Contains(target);
+                    var fileExists = File.Exists(target);
+                    if (directoryExists || fileExists)
+                    {
+                        if (mode == "skip" || mode == "error") break;
+                        if (mode == "overwrite")
+                        {
+                            if (!fileExists)
+                                plannedTargets.Add(target);
+                            break;
+                        }
+                        if (mode == "rename")
+                        {
+                            var unique = GetUniqueBatchFileTargetPath(target, isDirectory: true, plannedTargets);
+                            plannedTargets.Add(unique);
+                            affected.Add(unique);
+                            directoryPaths.Add(unique);
+                            operations.Add(new FileSnapshotOperation
+                            {
+                                SourcePath = unique,
+                                IsDirectory = true
+                            });
+                        }
+                        break;
+                    }
+
+                    plannedTargets.Add(target);
+                    affected.Add(target);
+                    directoryPaths.Add(target);
+                    operations.Add(new FileSnapshotOperation
+                    {
+                        SourcePath = target,
+                        IsDirectory = true
+                    });
+                    break;
+                }
             }
         }
 
@@ -1458,7 +1580,10 @@ public sealed partial class AgentToolExecutor
             ToolName = toolName,
             Kind = kind,
             AffectedPaths = affected,
-            IsDirectory = plans.Any(plan => plan.IsDirectory)
+            DirectoryPaths = directoryPaths,
+            Operations = operations,
+            IsDirectory = directoryPaths.Count > 0 || plans.Any(plan =>
+                plan.IsDirectory || toolName == AgentToolNames.BatchCreateDirectories)
         };
     }
 
@@ -1861,7 +1986,12 @@ public sealed partial class AgentToolExecutor
                 Overwrite = overwrite,
                 AffectedPaths = Directory.Exists(destinationRoot)
                     ? entries.Select(entry => entry.FullPath).ToList()
-                    : new[] { destinationRoot }
+                    : new[] { destinationRoot },
+                DirectoryPaths = new[] { destinationRoot }
+                    .Concat(entries
+                        .Where(entry => entry.IsDirectory)
+                        .Select(entry => entry.FullPath))
+                    .ToList()
             },
             RunningText = Loc.F("exec.171", archiveName),
             CompletedText = Loc.F("exec.172", archiveName),

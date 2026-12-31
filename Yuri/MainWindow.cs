@@ -28,8 +28,11 @@ namespace Yuri;
 public partial class MainWindow : Window
 {
     private const string WindowTitle = "Yuri AI";
-    private const double WindowWidth = 900;
+    private const double WindowWidth = 1120;
     private const double WindowHeight = 650;
+    private const double RightSidebarDefaultWidth = 360;
+    private const double RightSidebarMinWidth = 280;
+    private const double RightSidebarMaxWidth = 640;
 
     private const double MessageSpacing = 8;
     private const double MessageMargin = 12;
@@ -165,6 +168,7 @@ public partial class MainWindow : Window
     private readonly ChatStore _store;
     private readonly SettingsStore _settingsStore;
     private readonly FileSnapshotStore _fileSnapshots = new();
+    private readonly FileChangeTracker _fileChangeTracker;
     private AppSettings _settings;
     private readonly List<ChatSession> _chats = new();
     private ChatSession _activeChat = null!;
@@ -217,6 +221,14 @@ public partial class MainWindow : Window
     private readonly List<Attachment> _pendingAttachments = new();
     private MessageView? _editingView;
     private bool _composerDragActive;
+    private RightSidebarPanel _rightSidebar = null!;
+    private Border _rightSidebarSplitter = null!;
+    private Button _rightSidebarToggle = null!;
+    private bool _rightSidebarVisible = true;
+    private double _rightSidebarWidth = RightSidebarDefaultWidth;
+    private bool _resizingRightSidebar;
+    private double _rightSidebarDragStartX;
+    private double _rightSidebarDragStartWidth;
 
     public MainWindow() : this(null, new ChatStore(), null)
     {
@@ -229,6 +241,7 @@ public partial class MainWindow : Window
     public MainWindow(IChatTransport? transport, ChatStore store, SettingsStore? settingsStore = null)
     {
         _store = store;
+        _fileChangeTracker = new FileChangeTracker(_fileSnapshots);
         _settingsStore = settingsStore ?? new SettingsStore();
         _settings = _settingsStore.Load();
         Loc.SetLanguage(_settings.Language);
@@ -314,21 +327,54 @@ public partial class MainWindow : Window
     {
         _historyPanel = BuildHistoryPanel();
         var chatArea = BuildChatArea();
+        _rightSidebar = BuildRightSidebarPanel();
+        _rightSidebar.Width = _rightSidebarWidth;
+        _rightSidebar.IsVisible = _rightSidebarVisible;
+
+        _rightSidebarSplitter = new Border
+        {
+            Width = 5,
+            Background = Brushes.Transparent,
+            Cursor = new Cursor(StandardCursorType.SizeWestEast),
+            IsVisible = _rightSidebarVisible
+        };
+        _rightSidebarSplitter.PointerPressed += OnRightSidebarSplitterPointerPressed;
+        _rightSidebarSplitter.PointerMoved += OnRightSidebarSplitterPointerMoved;
+        _rightSidebarSplitter.PointerReleased += OnRightSidebarSplitterPointerReleased;
+        _rightSidebarSplitter.PointerCaptureLost += (_, _) => _resizingRightSidebar = false;
 
         var root = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("Auto,*")
+            ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto,Auto")
         };
         _imageOverlay = new ImageOverlay { ZIndex = 100 };
-        Grid.SetColumnSpan(_imageOverlay, 2);
+        Grid.SetColumnSpan(_imageOverlay, 4);
 
         Grid.SetColumn(_historyPanel, 0);
         Grid.SetColumn(chatArea, 1);
+        Grid.SetColumn(_rightSidebarSplitter, 2);
+        Grid.SetColumn(_rightSidebar, 3);
         root.Children.Add(_historyPanel);
         root.Children.Add(chatArea);
+        root.Children.Add(_rightSidebarSplitter);
+        root.Children.Add(_rightSidebar);
         root.Children.Add(_imageOverlay);
 
         return root;
+    }
+
+    private RightSidebarPanel BuildRightSidebarPanel()
+    {
+        var panel = new RightSidebarPanel();
+        Avalonia.Automation.AutomationProperties.SetAutomationId(panel, "Main.RightSidebar");
+        panel.AddDirectoryRequested += OnRightSidebarAddDirectoryRequested;
+        panel.RemoveDirectoryRequested += OnRightSidebarRemoveDirectoryRequested;
+        panel.OpenDirectoryRequested += OnRightSidebarOpenDirectoryRequested;
+        panel.AcceptRequested += OnRightSidebarAcceptRequested;
+        panel.CancelRequested += OnRightSidebarCancelRequested;
+        panel.AcceptAllRequested += OnRightSidebarAcceptAllRequested;
+        panel.CancelAllRequested += OnRightSidebarCancelAllRequested;
+        return panel;
     }
 
     private ChatHistoryPanel BuildHistoryPanel()
@@ -412,9 +458,14 @@ public partial class MainWindow : Window
         ToolTip.SetTip(_modelCombo, Loc.T("main.model_combo_tooltip"));
         _modelCombo.SelectionChanged += OnModelSelectionChanged;
 
+        _rightSidebarToggle = new Button { Content = Loc.T("main.right_sidebar_button") };
+        Avalonia.Automation.AutomationProperties.SetAutomationId(_rightSidebarToggle, "Main.RightSidebarToggle");
+        ToolTip.SetTip(_rightSidebarToggle, Loc.T("main.right_sidebar_tooltip"));
+        _rightSidebarToggle.Click += OnRightSidebarToggleClicked;
+
         var bar = new Grid
         {
-            ColumnDefinitions = new ColumnDefinitions("Auto,Auto,*,Auto"),
+            ColumnDefinitions = new ColumnDefinitions("Auto,Auto,*,Auto,Auto"),
             ColumnSpacing = 8,
             Margin = new Thickness(12, 8)
         };
@@ -422,10 +473,12 @@ public partial class MainWindow : Window
         Grid.SetColumn(_settingsButton, 1);
         Grid.SetColumn(_chatTitle, 2);
         Grid.SetColumn(_modelCombo, 3);
+        Grid.SetColumn(_rightSidebarToggle, 4);
         bar.Children.Add(_historyToggle);
         bar.Children.Add(_settingsButton);
         bar.Children.Add(_chatTitle);
         bar.Children.Add(_modelCombo);
+        bar.Children.Add(_rightSidebarToggle);
 
         return bar;
     }
@@ -474,6 +527,7 @@ public partial class MainWindow : Window
         RefreshModelCombo();
         UpdateComposerAgentUi();
         RefreshContextUsage();
+        RefreshRightSidebar();
 
         if (!string.Equals(_settings.Language, Loc.CurrentCode, StringComparison.OrdinalIgnoreCase))
             ShowNotice(Loc.T("settings.general.restart_notice"));
@@ -1377,6 +1431,7 @@ public partial class MainWindow : Window
                     _store.SaveChat(chat);
                     RefreshChatContextPanel();
                     UpdateChatContextChip();
+                    RefreshRightSidebar();
                 };
                 var row = new Grid
                 {
@@ -1520,12 +1575,13 @@ public partial class MainWindow : Window
         };
     }
 
-    private void AddLocalDirectory(ChatSession chat, string? rawPath, TextBlock status)
+    private bool TryAddLocalDirectory(ChatSession chat, string? rawPath, out string error)
     {
+        error = "";
         if (string.IsNullOrWhiteSpace(rawPath))
         {
-            status.Text = Loc.T("chat_context.error.dir_empty");
-            return;
+            error = Loc.T("chat_context.error.dir_empty");
+            return false;
         }
 
         string fullPath;
@@ -1535,23 +1591,35 @@ public partial class MainWindow : Window
         }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
         {
-            status.Text = Loc.T("chat_context.error.invalid_path");
-            return;
+            error = Loc.T("chat_context.error.invalid_path");
+            return false;
         }
 
         if (!Directory.Exists(fullPath))
         {
-            status.Text = Loc.T("chat_context.error.dir_not_found");
-            return;
+            error = Loc.T("chat_context.error.dir_not_found");
+            return false;
         }
 
         fullPath = Path.TrimEndingDirectorySeparator(fullPath);
         if (!chat.ExtraDirectories.Contains(fullPath, StringComparer.OrdinalIgnoreCase))
             chat.ExtraDirectories.Add(fullPath);
+        return true;
+    }
+
+    private void AddLocalDirectory(ChatSession chat, string? rawPath, TextBlock status)
+    {
+        if (!TryAddLocalDirectory(chat, rawPath, out var error))
+        {
+            status.Text = error;
+            return;
+        }
+
         status.Text = "";
         _store.SaveChat(chat);
         RefreshChatContextPanel();
         UpdateChatContextChip();
+        RefreshRightSidebar();
         _chatContextPopup.IsOpen = true;
     }
 
@@ -2520,6 +2588,7 @@ public partial class MainWindow : Window
         }
 
         _store.UpdateMessage(assistantMessage);
+        RefreshRightSidebar();
         if (ct.IsCancellationRequested)
             throw new OperationCanceledException(ct);
     }
@@ -2648,6 +2717,7 @@ public partial class MainWindow : Window
             stopwatch.Stop();
             step.DurationMs = (long)Math.Round(stopwatch.Elapsed.TotalMilliseconds);
             _store.UpdateMessage(assistantMessage);
+            RefreshRightSidebar();
         }
     }
 
@@ -2749,6 +2819,183 @@ public partial class MainWindow : Window
     private void CancelCurrentRequest()
     {
         _cts?.Cancel();
+    }
+
+    private void OnRightSidebarToggleClicked(object? sender, RoutedEventArgs e)
+    {
+        SetRightSidebarVisible(!_rightSidebarVisible);
+    }
+
+    private void SetRightSidebarVisible(bool visible)
+    {
+        _rightSidebarVisible = visible;
+        _rightSidebar.IsVisible = visible;
+        _rightSidebarSplitter.IsVisible = visible;
+        if (visible)
+            RefreshRightSidebar();
+    }
+
+    private void RefreshRightSidebar()
+    {
+        if (_rightSidebar is null || _activeChat is null) return;
+
+        IReadOnlyList<FileChangeRecord> changes;
+        try
+        {
+            changes = _fileChangeTracker.GetPendingChanges(_activeChat);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            changes = Array.Empty<FileChangeRecord>();
+            ShowNotice(Loc.F("right_sidebar.error.load_failed", ex.Message));
+        }
+
+        _rightSidebar.UpdateContent(_activeChat, _settings.Agent, changes);
+    }
+
+    private async void OnRightSidebarAddDirectoryRequested()
+    {
+        if (_activeChat is null) return;
+        var chat = _activeChat;
+        var selected = await PickFolderPathAsync();
+        if (string.IsNullOrWhiteSpace(selected)) return;
+        if (!_chats.Contains(chat)) return;
+
+        if (!TryAddLocalDirectory(chat, selected, out var error))
+        {
+            ShowNotice(error);
+            return;
+        }
+
+        _store.SaveChat(chat);
+        RefreshChatContextPanel();
+        UpdateChatContextChip();
+        RefreshRightSidebar();
+    }
+
+    private void OnRightSidebarRemoveDirectoryRequested(string directory)
+    {
+        if (_activeChat is null) return;
+        var chat = _activeChat;
+        var removed = chat.ExtraDirectories.RemoveAll(path =>
+            string.Equals(path, directory, StringComparison.OrdinalIgnoreCase));
+        if (removed == 0) return;
+
+        _store.SaveChat(chat);
+        RefreshChatContextPanel();
+        UpdateChatContextChip();
+        RefreshRightSidebar();
+    }
+
+    private void OnRightSidebarOpenDirectoryRequested(string directory)
+    {
+        if (!Directory.Exists(directory))
+        {
+            ShowNotice(Loc.F("right_sidebar.error.dir_missing", directory));
+            return;
+        }
+
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = "explorer.exe",
+                Arguments = $"\"{directory}\"",
+                UseShellExecute = true
+            });
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or IOException or InvalidOperationException)
+        {
+            ShowNotice(Loc.F("right_sidebar.error.open_failed", ex.Message));
+        }
+    }
+
+    private void OnRightSidebarAcceptRequested(string path, bool includeDescendants)
+    {
+        if (_activeChat is null) return;
+        try
+        {
+            _fileChangeTracker.AcceptPath(_activeChat, path, includeDescendants);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            ShowNotice(Loc.F("right_sidebar.error.accept_failed", ex.Message));
+        }
+        RefreshRightSidebar();
+    }
+
+    private void OnRightSidebarCancelRequested(string path, bool includeDescendants)
+    {
+        if (_activeChat is null) return;
+        try
+        {
+            _fileChangeTracker.CancelPath(_activeChat, path, includeDescendants);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            ShowNotice(Loc.F("right_sidebar.error.cancel_failed", ex.Message));
+        }
+        RefreshRightSidebar();
+    }
+
+    private void OnRightSidebarAcceptAllRequested()
+    {
+        if (_activeChat is null) return;
+        try
+        {
+            _fileChangeTracker.AcceptAll(_activeChat);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            ShowNotice(Loc.F("right_sidebar.error.accept_failed", ex.Message));
+        }
+        RefreshRightSidebar();
+    }
+
+    private void OnRightSidebarCancelAllRequested()
+    {
+        if (_activeChat is null) return;
+        try
+        {
+            _fileChangeTracker.CancelAll(_activeChat);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            ShowNotice(Loc.F("right_sidebar.error.cancel_failed", ex.Message));
+        }
+        RefreshRightSidebar();
+    }
+
+    private void OnRightSidebarSplitterPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed) return;
+
+        _resizingRightSidebar = true;
+        _rightSidebarDragStartX = e.GetPosition(this).X;
+        _rightSidebarDragStartWidth = _rightSidebar.Width;
+        e.Pointer.Capture(_rightSidebarSplitter);
+        e.Handled = true;
+    }
+
+    private void OnRightSidebarSplitterPointerMoved(object? sender, PointerEventArgs e)
+    {
+        if (!_resizingRightSidebar) return;
+
+        var delta = _rightSidebarDragStartX - e.GetPosition(this).X;
+        var maxWidth = Math.Max(RightSidebarMinWidth, Math.Min(RightSidebarMaxWidth, Bounds.Width - 360));
+        var width = Math.Clamp(_rightSidebarDragStartWidth + delta, RightSidebarMinWidth, maxWidth);
+        _rightSidebarWidth = width;
+        _rightSidebar.Width = width;
+        e.Handled = true;
+    }
+
+    private void OnRightSidebarSplitterPointerReleased(object? sender, PointerReleasedEventArgs e)
+    {
+        if (!_resizingRightSidebar) return;
+
+        _resizingRightSidebar = false;
+        e.Pointer.Capture(null);
+        e.Handled = true;
     }
 
     private void OnHistoryToggleClicked(object? sender, RoutedEventArgs e)
@@ -2880,6 +3127,7 @@ public partial class MainWindow : Window
         _chatTitle.Text = chat.Title;
         UpdateComposerAgentUi();
         RefreshContextUsage();
+        RefreshRightSidebar();
     }
 
     private void RefreshContextUsage()
