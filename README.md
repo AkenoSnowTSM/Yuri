@@ -19,6 +19,20 @@
 
 После запуска откройте **Настройки**, укажите URL эндпоинта (по умолчанию `https://routerai.ru`) и ваш API-ключ.
 
+### Самодостаточный exe
+
+Профиль публикации `SingleFile` собирает один файл `Yuri.exe` (self-contained, .NET устанавливать не нужно):
+
+```
+dotnet publish Yuri/Yuri.csproj -p:PublishProfile=SingleFile
+```
+
+Результат: `Yuri/bin/Release/net10.0/publish/win-x86-singlefile/Yuri.exe` (~44 МБ, Windows x86/x64).
+
+### Иконка
+
+Положите квадратную картинку в `Yuri/Assets/icon.png` (например 512×512) и пересоберите проект — она станет иконкой окна, значка на панели задач и самого `Yuri.exe`.
+
 ### Скриншоты
 
 ![1](Yuri/readme/1.png)

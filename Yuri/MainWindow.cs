@@ -27,7 +27,7 @@ namespace Yuri;
 
 public class MainWindow : Window
 {
-    private const string WindowTitle = "AI Agent";
+    private const string WindowTitle = "Yuri AI";
     private const double WindowWidth = 900;
     private const double WindowHeight = 650;
 
@@ -210,6 +210,7 @@ public class MainWindow : Window
     private void ConfigureWindow()
     {
         Title = WindowTitle;
+        AppIcon.Apply(this);
         Width = WindowWidth;
         Height = WindowHeight;
         Background = AppTheme.WindowBackground;

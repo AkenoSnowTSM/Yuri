@@ -39,6 +39,7 @@ public class SettingsWindow : Window
         _categories = SettingsRegistry.CreateCategories(_working).ToList();
 
         Title = Loc.T("settings.window.title");
+        AppIcon.Apply(this);
         Width = WindowWidth;
         Height = WindowHeight;
         MinWidth = 640;

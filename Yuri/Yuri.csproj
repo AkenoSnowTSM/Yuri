@@ -5,6 +5,9 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <AppIconSource>$(MSBuildProjectDirectory)\Assets\icon.png</AppIconSource>
+    <AppIconScript>$(MSBuildProjectDirectory)\Tools\make-icon.ps1</AppIconScript>
+    <AppIconIco>$(MSBuildProjectDirectory)\obj\app.ico</AppIconIco>
   </PropertyGroup>
 
   <ItemGroup>
@@ -19,5 +22,34 @@
 	<EmbeddedResource Include="Localization\en.json" />
 	<EmbeddedResource Include="Localization\ru.json" />
   </ItemGroup>
+
+  <ItemGroup Condition="Exists('$(AppIconSource)')">
+	<EmbeddedResource Include="Assets\icon.png" LogicalName="Yuri.Assets.icon.png" />
+  </ItemGroup>
+
+  <!-- Builds obj\app.ico from Assets\icon.png; the icon is used for the .exe file (and Yuri.exe window icon comes from the embedded PNG). -->
+  <Target Name="GenerateAppIcon"
+		  BeforeTargets="CoreCompile"
+		  Inputs="$(AppIconSource);$(AppIconScript)"
+		  Outputs="$(AppIconIco)"
+		  Condition="Exists('$(AppIconSource)')">
+	<Exec Command="powershell -NoProfile -ExecutionPolicy Bypass -File &quot;$(AppIconScript)&quot; -SourcePng &quot;$(AppIconSource)&quot; -DestinationIco &quot;$(AppIconIco)&quot;" />
+  </Target>
+
+  <Target Name="SetApplicationIcon"
+		  BeforeTargets="CoreCompile"
+		  DependsOnTargets="GenerateAppIcon"
+		  Condition="Exists('$(AppIconSource)') and Exists('$(AppIconIco)')">
+	<PropertyGroup>
+	  <ApplicationIcon>$(AppIconIco)</ApplicationIcon>
+	</PropertyGroup>
+  </Target>
+
+  <!-- Single-file publish: keep only Yuri.exe in the output (no loose .pdb files). -->
+  <Target Name="ExcludePdbsFromSingleFilePublish" AfterTargets="ComputeResolvedFilesToPublishList" Condition="'$(PublishSingleFile)' == 'true'">
+	<ItemGroup>
+	  <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="'%(Extension)' == '.pdb'" />
+	</ItemGroup>
+  </Target>
 
 </Project>
