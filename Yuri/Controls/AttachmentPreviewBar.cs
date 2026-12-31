@@ -8,6 +8,7 @@ using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
+using Yuri.Localization;
 using Yuri.Models;
 using Yuri.Styles;
 
@@ -196,8 +197,8 @@ public sealed class AttachmentPreviewBar : UserControl
             Cursor = new Cursor(StandardCursorType.Hand)
         };
         AutomationProperties.SetAutomationId(button, "Attachment.Preview.Remove");
-        AutomationProperties.SetName(button, "Удалить вложение");
-        ToolTip.SetTip(button, "Удалить вложение");
+        AutomationProperties.SetName(button, Loc.T("attachment.remove"));
+        ToolTip.SetTip(button, Loc.T("attachment.remove"));
 
         button.PointerEntered += (_, _) =>
         {

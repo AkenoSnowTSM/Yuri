@@ -9,6 +9,7 @@ public static class SettingsRegistry
 {
     private static readonly List<Func<AppSettings, ISettingsCategory>> Factories = new()
     {
+        settings => new GeneralSettingsSection(settings),
         settings => new LlmSettingsSection(settings.Llm),
         settings => new AgentSettingsSection(settings.Agent)
     };

@@ -7,6 +7,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform.Storage;
+using Yuri.Localization;
 using Yuri.Models;
 
 namespace Yuri.Services;
@@ -93,10 +94,12 @@ public static class AttachmentService
                 total += read;
                 if (total > limit)
                 {
-                    var maxLabel = isImage ? "20 МБ" : "2 МБ";
+                    var maxLabel = isImage
+                        ? Loc.T("attachment.max_size_image")
+                        : Loc.T("attachment.max_size_text");
                     return new AttachmentLoadResult(
                         null,
-                        $"Файл «{fileName}» слишком большой. Максимальный размер: {maxLabel}.");
+                        Loc.F("attachment.error.too_large", fileName, maxLabel));
                 }
 
                 buffer.Write(chunk, 0, read);
@@ -104,12 +107,12 @@ public static class AttachmentService
 
             var data = buffer.ToArray();
             if (data.Length == 0)
-                return new AttachmentLoadResult(null, $"Файл «{fileName}» пуст.");
+                return new AttachmentLoadResult(null, Loc.F("attachment.error.empty", fileName));
 
             if (isImage)
             {
                 if (!LooksLikeImage(data, extension))
-                    return new AttachmentLoadResult(null, $"Файл «{fileName}» не является корректным изображением.");
+                    return new AttachmentLoadResult(null, Loc.F("attachment.error.invalid_image", fileName));
 
                 return new AttachmentLoadResult(
                     new Attachment
@@ -128,7 +131,7 @@ public static class AttachmentService
             {
                 return new AttachmentLoadResult(
                     null,
-                    $"Формат файла «{fileName}» не поддерживается. Поддерживаются изображения PNG/JPEG/WebP/GIF и текстовые файлы.");
+                    Loc.F("attachment.error.unsupported", fileName));
             }
 
             return new AttachmentLoadResult(
@@ -148,7 +151,7 @@ public static class AttachmentService
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
         {
-            return new AttachmentLoadResult(null, $"Не удалось прочитать файл «{fileName}»: {ex.Message}");
+            return new AttachmentLoadResult(null, Loc.F("attachment.error.read_failed", fileName, ex.Message));
         }
     }
 
@@ -193,7 +196,7 @@ public static class AttachmentService
                 builder.Append('\n');
             }
 
-            builder.Append("Файл «").Append(attachment.FileName).Append("»:\n");
+            builder.Append(Loc.F("attachment.user_text_prefix", attachment.FileName));
             builder.Append(fence).Append(language).Append('\n');
             builder.Append(content);
             if (content.Length > 0 && content[^1] != '\n') builder.Append('\n');

@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Text;
+using Yuri.Localization;
 
 namespace Yuri.Models;
 
@@ -29,9 +30,9 @@ public class Attachment
     {
         get
         {
-            if (Size < 1024) return $"{Size} Б";
-            if (Size < 1024 * 1024) return $"{Size / 1024.0:0.#} КБ";
-            return $"{Size / (1024.0 * 1024.0):0.#} МБ";
+            if (Size < 1024) return Loc.F("attachment.size_b", Size);
+            if (Size < 1024 * 1024) return Loc.F("attachment.size_kb", Size / 1024.0);
+            return Loc.F("attachment.size_mb", Size / (1024.0 * 1024.0));
         }
     }
 

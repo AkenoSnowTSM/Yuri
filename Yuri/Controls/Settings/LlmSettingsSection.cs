@@ -8,6 +8,7 @@ using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Yuri.Localization;
 using Yuri.Models;
 using Yuri.Models.Settings;
 using Yuri.Services;
@@ -59,7 +60,7 @@ public class LlmSettingsSection : ISettingsCategory
     private bool _loadingProfile;
     private int _selectedIndex = -1;
 
-    public string Title => "API и модели";
+    public string Title => Loc.T("settings.llm.title");
     public string Icon => "⚙";
 
     public LlmSettingsSection(LlmSettings settings)
@@ -83,19 +84,22 @@ public class LlmSettingsSection : ISettingsCategory
     public bool Apply(out string? error)
     {
         error = null;
+        if (_baseUrlBox is null)
+            return true;
+
         SaveEditorToProfile();
 
         var baseUrl = _baseUrlBox.Text?.Trim() ?? "";
         if (string.IsNullOrWhiteSpace(baseUrl))
         {
-            error = "Укажите Base URL.";
+            error = Loc.T("settings.llm.error.base_url_required");
             return false;
         }
 
         if (!Uri.TryCreate(baseUrl, UriKind.Absolute, out var uri)
             || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
         {
-            error = "Base URL должен быть корректным http(s)-адресом.";
+            error = Loc.T("settings.llm.error.base_url_invalid");
             return false;
         }
 
@@ -104,7 +108,7 @@ public class LlmSettingsSection : ISettingsCategory
 
         if (_settings.Models.Count == 0)
         {
-            error = "Должен быть хотя бы один профиль модели.";
+            error = Loc.T("settings.llm.error.profile_required");
             return false;
         }
 
@@ -126,10 +130,10 @@ public class LlmSettingsSection : ISettingsCategory
         _apiKeyBox.PasswordChar = '●';
         _apiKeyBox.Watermark = "sk-...";
 
-        _revealKeyButton = new Button { Content = "Показать" };
+        _revealKeyButton = new Button { Content = Loc.T("settings.llm.show") };
         _revealKeyButton.Click += (_, _) => ToggleKeyVisibility();
 
-        _checkKeyButton = new Button { Content = "Проверить ключ" };
+        _checkKeyButton = new Button { Content = Loc.T("settings.llm.check_key") };
         _checkKeyButton.Click += async (_, _) => await CheckKeyAsync();
 
         var keyRow = new Grid
@@ -153,7 +157,7 @@ public class LlmSettingsSection : ISettingsCategory
         panel.Children.Add(keyRow);
         panel.Children.Add(_keyStatusText);
 
-        return CreateGroup("Подключение", panel);
+        return CreateGroup(Loc.T("settings.llm.group.connection"), panel);
     }
 
     private Control CreateProfilesGroup()
@@ -175,16 +179,16 @@ public class LlmSettingsSection : ISettingsCategory
             SelectProfileIndex(_profileList.SelectedIndex);
         };
 
-        var addButton = new Button { Content = "Добавить" };
+        var addButton = new Button { Content = Loc.T("settings.llm.add") };
         addButton.Click += (_, _) => AddProfile();
 
-        _duplicateProfileButton = new Button { Content = "Дублировать" };
+        _duplicateProfileButton = new Button { Content = Loc.T("settings.llm.duplicate") };
         _duplicateProfileButton.Click += (_, _) => DuplicateProfile();
 
-        _deleteProfileButton = new Button { Content = "Удалить" };
+        _deleteProfileButton = new Button { Content = Loc.T("settings.llm.delete") };
         _deleteProfileButton.Click += (_, _) => DeleteProfile();
 
-        _activateProfileButton = new Button { Content = "Сделать активным" };
+        _activateProfileButton = new Button { Content = Loc.T("settings.llm.activate") };
         _activateProfileButton.Click += (_, _) => ActivateSelectedProfile();
 
         var buttons = new WrapPanel { Orientation = Orientation.Horizontal };
@@ -205,7 +209,7 @@ public class LlmSettingsSection : ISettingsCategory
         panel.Children.Add(buttons);
         panel.Children.Add(_profilesStatusText);
 
-        return CreateGroup("Профили моделей", panel);
+        return CreateGroup(Loc.T("settings.llm.group.profiles"), panel);
     }
 
     private Control CreateEditorGroup()
@@ -216,7 +220,7 @@ public class LlmSettingsSection : ISettingsCategory
         AutomationProperties.SetAutomationId(_modelIdBox, "Settings.ModelId");
         _modelIdBox.Watermark = "author/model";
 
-        _loadProvidersButton = new Button { Content = "Загрузить провайдеров" };
+        _loadProvidersButton = new Button { Content = Loc.T("settings.llm.load_providers") };
         _loadProvidersButton.Click += async (_, _) => await LoadProvidersAsync();
 
         var modelIdRow = new Grid
@@ -241,7 +245,7 @@ public class LlmSettingsSection : ISettingsCategory
         _ignoreBox = CreateTextBox("");
         AutomationProperties.SetAutomationId(_ignoreBox, "Settings.Ignore");
         _ignoreBox.Watermark = "openai";
-        _allowFallbacksBox = new CheckBox { Content = "Разрешить fallback (allow_fallbacks)", IsChecked = true };
+        _allowFallbacksBox = new CheckBox { Content = Loc.T("settings.llm.allow_fallbacks"), IsChecked = true };
         AutomationProperties.SetAutomationId(_allowFallbacksBox, "Settings.AllowFallbacks");
         _countryBox = CreateTextBox("");
         AutomationProperties.SetAutomationId(_countryBox, "Settings.Country");
@@ -256,7 +260,7 @@ public class LlmSettingsSection : ISettingsCategory
 
         _supportsVisionBox = new CheckBox
         {
-            Content = "Поддерживает изображения (Vision)",
+            Content = Loc.T("settings.llm.supports_vision"),
             IsChecked = true
         };
         AutomationProperties.SetAutomationId(_supportsVisionBox, "Settings.SupportsVision");
@@ -268,14 +272,14 @@ public class LlmSettingsSection : ISettingsCategory
         _systemPromptBox.MinHeight = 80;
 
         var routingPanel = new StackPanel { Spacing = FieldSpacing };
-        routingPanel.Children.Add(CreateLabel("Order (теги провайдеров через запятую)"));
+        routingPanel.Children.Add(CreateLabel(Loc.T("settings.llm.label.order")));
         routingPanel.Children.Add(_orderBox);
-        routingPanel.Children.Add(CreateLabel("Only (whitelist через запятую)"));
+        routingPanel.Children.Add(CreateLabel(Loc.T("settings.llm.label.only")));
         routingPanel.Children.Add(_onlyBox);
-        routingPanel.Children.Add(CreateLabel("Ignore (blacklist через запятую)"));
+        routingPanel.Children.Add(CreateLabel(Loc.T("settings.llm.label.ignore")));
         routingPanel.Children.Add(_ignoreBox);
         routingPanel.Children.Add(_allowFallbacksBox);
-        routingPanel.Children.Add(CreateLabel("Country (двухбуквенный код или пусто)"));
+        routingPanel.Children.Add(CreateLabel(Loc.T("settings.llm.label.country")));
         routingPanel.Children.Add(_countryBox);
 
         var numericRow = new Grid
@@ -284,9 +288,9 @@ public class LlmSettingsSection : ISettingsCategory
             ColumnSpacing = 10
         };
 
-        var contextPanel = CreateNumericField("Лимит контекста", _contextLimitBox);
-        var maxTokensPanel = CreateNumericField("Max completion tokens (0 — не задано)", _maxTokensBox);
-        var temperaturePanel = CreateNumericField("Температура", _temperatureBox);
+        var contextPanel = CreateNumericField(Loc.T("settings.llm.label.context_limit"), _contextLimitBox);
+        var maxTokensPanel = CreateNumericField(Loc.T("settings.llm.label.max_tokens"), _maxTokensBox);
+        var temperaturePanel = CreateNumericField(Loc.T("settings.llm.label.temperature"), _temperatureBox);
         Grid.SetColumn(contextPanel, 0);
         Grid.SetColumn(maxTokensPanel, 1);
         Grid.SetColumn(temperaturePanel, 2);
@@ -295,34 +299,34 @@ public class LlmSettingsSection : ISettingsCategory
         numericRow.Children.Add(temperaturePanel);
 
         var panel = new StackPanel { Spacing = FieldSpacing };
-        panel.Children.Add(CreateLabel("Отображаемое имя"));
+        panel.Children.Add(CreateLabel(Loc.T("settings.llm.label.display_name")));
         panel.Children.Add(_displayNameBox);
         panel.Children.Add(CreateLabel("Model ID"));
         panel.Children.Add(modelIdRow);
         panel.Children.Add(_providersStatusText);
         panel.Children.Add(_providersPanel);
-        panel.Children.Add(CreateSubHeader("Маршрутизация провайдеров"));
+        panel.Children.Add(CreateSubHeader(Loc.T("settings.llm.label.routing")));
         panel.Children.Add(routingPanel);
         panel.Children.Add(numericRow);
         panel.Children.Add(_supportsVisionBox);
-        panel.Children.Add(CreateLabel("Системный промпт"));
+        panel.Children.Add(CreateLabel(Loc.T("settings.llm.label.system_prompt")));
         panel.Children.Add(_systemPromptBox);
 
-        return CreateGroup("Редактор профиля", panel);
+        return CreateGroup(Loc.T("settings.llm.group.editor"), panel);
     }
 
     private void ToggleKeyVisibility()
     {
         var revealed = !_apiKeyBox.RevealPassword;
         _apiKeyBox.RevealPassword = revealed;
-        _revealKeyButton.Content = revealed ? "Скрыть" : "Показать";
+        _revealKeyButton.Content = revealed ? Loc.T("settings.llm.hide") : Loc.T("settings.llm.show");
     }
 
     private async Task CheckKeyAsync()
     {
         _checkKeyButton.IsEnabled = false;
         _keyStatusText.Foreground = SecondaryForeground;
-        _keyStatusText.Text = "Проверка...";
+        _keyStatusText.Text = Loc.T("settings.llm.status.checking");
 
         try
         {
@@ -344,7 +348,7 @@ public class LlmSettingsSection : ISettingsCategory
         _loadProvidersButton.IsEnabled = false;
         _providersPanel.Children.Clear();
         _providersStatusText.Foreground = SecondaryForeground;
-        _providersStatusText.Text = "Загрузка провайдеров...";
+        _providersStatusText.Text = Loc.T("settings.llm.status.loading_providers");
 
         try
         {
@@ -363,12 +367,12 @@ public class LlmSettingsSection : ISettingsCategory
             if (result.Endpoints.Count == 0)
             {
                 _providersStatusText.Foreground = SecondaryForeground;
-                _providersStatusText.Text = "Провайдеры не найдены.";
+                _providersStatusText.Text = Loc.T("settings.llm.status.no_providers");
                 return;
             }
 
             _providersStatusText.Foreground = AccentBrush;
-            _providersStatusText.Text = $"Найдено провайдеров: {result.Endpoints.Count}";
+            _providersStatusText.Text = Loc.F("settings.llm.status.providers_found", result.Endpoints.Count);
 
             foreach (var endpoint in result.Endpoints)
                 _providersPanel.Children.Add(CreateProviderRow(endpoint));
@@ -392,14 +396,21 @@ public class LlmSettingsSection : ISettingsCategory
             Foreground = Foreground,
             FontSize = 12,
             TextWrapping = TextWrapping.Wrap,
-            Text = $"{endpoint.Tag} · {endpoint.ProviderName} · {countries} · {quantization} · " +
-                   $"контекст {context} · ₽{promptPrice}/{completionPrice}"
+            Text = Loc.F(
+                "settings.llm.provider_info",
+                endpoint.Tag,
+                endpoint.ProviderName,
+                countries,
+                quantization,
+                context,
+                promptPrice,
+                completionPrice)
         };
 
         var orderButton = CreateSmallButton("→ Order", () => AppendTag(_orderBox, endpoint.Tag));
         var onlyButton = CreateSmallButton("→ Only", () => AppendTag(_onlyBox, endpoint.Tag));
         var ignoreButton = CreateSmallButton("→ Ignore", () => AppendTag(_ignoreBox, endpoint.Tag));
-        var contextButton = CreateSmallButton("Взять контекст", () =>
+        var contextButton = CreateSmallButton(Loc.T("settings.llm.use_context"), () =>
         {
             if (endpoint.ContextLength is int length && length > 0)
                 _contextLimitBox.Value = length;
@@ -462,7 +473,7 @@ public class LlmSettingsSection : ISettingsCategory
     {
         SaveEditorToProfile();
 
-        var profile = new ModelProfile { DisplayName = "Новая модель", ModelId = "" };
+        var profile = new ModelProfile { DisplayName = Loc.T("profile.default_name"), ModelId = "" };
         _settings.Models.Add(profile);
         _profilesStatusText.Text = "";
         SelectProfileIndex(_settings.Models.Count - 1);
@@ -491,7 +502,7 @@ public class LlmSettingsSection : ISettingsCategory
         if (_settings.Models.Count <= 1)
         {
             _profilesStatusText.Foreground = ErrorBrush;
-            _profilesStatusText.Text = "Должен остаться хотя бы один профиль.";
+            _profilesStatusText.Text = Loc.T("settings.llm.status.last_profile");
             return;
         }
 
@@ -514,7 +525,7 @@ public class LlmSettingsSection : ISettingsCategory
 
         _settings.ActiveModelProfileId = _settings.Models[index].Id;
         _profilesStatusText.Foreground = AccentBrush;
-        _profilesStatusText.Text = "Профиль выбран активным.";
+        _profilesStatusText.Text = Loc.T("settings.llm.status.profile_activated");
         SelectProfileIndex(index);
     }
 
@@ -544,7 +555,7 @@ public class LlmSettingsSection : ISettingsCategory
                 .Select(profile =>
                 {
                     var marker = profile.Id == _settings.ActiveModelProfileId ? "★ " : "";
-                    var modelId = string.IsNullOrWhiteSpace(profile.ModelId) ? "(Model ID не задан)" : profile.ModelId;
+                    var modelId = string.IsNullOrWhiteSpace(profile.ModelId) ? Loc.T("settings.llm.model_id_missing") : profile.ModelId;
                     return $"{marker}{profile.DisplayName} — {modelId}";
                 })
                 .ToList();
@@ -585,7 +596,7 @@ public class LlmSettingsSection : ISettingsCategory
 
         var profile = _settings.Models[index];
         profile.DisplayName = string.IsNullOrWhiteSpace(_displayNameBox.Text)
-            ? "Без названия"
+            ? Loc.T("settings.llm.untitled")
             : _displayNameBox.Text!.Trim();
         profile.ModelId = _modelIdBox.Text?.Trim() ?? "";
         profile.Routing.Order = ParseTags(_orderBox.Text);

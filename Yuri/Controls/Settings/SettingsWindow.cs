@@ -6,8 +6,10 @@ using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Yuri.Localization;
 using Yuri.Models.Settings;
 using Yuri.Storage;
+using Yuri.Styles;
 using static Yuri.Styles.AppTheme;
 
 namespace Yuri.Controls.Settings;
@@ -36,7 +38,7 @@ public class SettingsWindow : Window
         SettingsStore.Normalize(_working);
         _categories = SettingsRegistry.CreateCategories(_working).ToList();
 
-        Title = "Настройки";
+        Title = Loc.T("settings.window.title");
         Width = WindowWidth;
         Height = WindowHeight;
         MinWidth = 640;
@@ -48,7 +50,7 @@ public class SettingsWindow : Window
         {
             Background = WindowBackground,
             Padding = new Thickness(16),
-            Child = new TextBlock { Foreground = Foreground, Text = "Нет разделов настроек." }
+            Child = new TextBlock { Foreground = AppTheme.Foreground, Text = Loc.T("settings.window.empty") }
         };
         _statusText = new TextBlock
         {
@@ -101,7 +103,7 @@ public class SettingsWindow : Window
                 HorizontalContentAlignment = HorizontalAlignment.Left,
                 Padding = new Thickness(10, 8),
                 Background = Brushes.Transparent,
-                Foreground = Foreground,
+                Foreground = AppTheme.Foreground,
                 BorderThickness = new Thickness(0)
             };
             button.Click += (_, _) => SelectCategory(index);
@@ -115,7 +117,7 @@ public class SettingsWindow : Window
             {
                 if (index == _activeCategoryIndex) return;
                 button.Background = Brushes.Transparent;
-                button.Foreground = Foreground;
+                button.Foreground = AppTheme.Foreground;
             };
             _categoryButtons.Add(button);
             panel.Children.Add(button);
@@ -124,7 +126,7 @@ public class SettingsWindow : Window
         return new Border
         {
             Background = SurfaceBackground,
-            BorderBrush = BorderBrush,
+            BorderBrush = AppTheme.BorderBrush,
             BorderThickness = new Thickness(0, 0, 1, 0),
             Padding = new Thickness(8, 12),
             Child = panel
@@ -133,10 +135,10 @@ public class SettingsWindow : Window
 
     private Control BuildFooter()
     {
-        var cancelButton = new Button { Content = "Отмена" };
+        var cancelButton = new Button { Content = Loc.T("settings.window.cancel") };
         cancelButton.Click += (_, _) => Close(false);
 
-        var saveButton = new Button { Content = "Сохранить" };
+        var saveButton = new Button { Content = Loc.T("settings.window.save") };
         saveButton.Classes.Add("primary");
         saveButton.Click += (_, _) => Save();
 
@@ -162,7 +164,7 @@ public class SettingsWindow : Window
         return new Border
         {
             Background = SurfaceBackground,
-            BorderBrush = BorderBrush,
+            BorderBrush = AppTheme.BorderBrush,
             BorderThickness = new Thickness(0, 1, 0, 0),
             Padding = new Thickness(16, 10),
             Child = grid
@@ -180,7 +182,7 @@ public class SettingsWindow : Window
         {
             var isActive = i == index;
             _categoryButtons[i].Background = isActive ? AccentBrush : Brushes.Transparent;
-            _categoryButtons[i].Foreground = isActive ? AccentForeground : Foreground;
+            _categoryButtons[i].Foreground = isActive ? AccentForeground : AppTheme.Foreground;
         }
 
         _currentView = _categories[index].CreateView();
@@ -199,7 +201,7 @@ public class SettingsWindow : Window
             if (category.Apply(out var error))
                 continue;
 
-            _statusText.Text = error ?? "Проверьте введённые данные.";
+            _statusText.Text = error ?? Loc.T("settings.window.check_input");
             return;
         }
 
@@ -209,7 +211,7 @@ public class SettingsWindow : Window
         }
         catch (Exception ex)
         {
-            _statusText.Text = $"Не удалось сохранить настройки: {ex.Message}";
+            _statusText.Text = Loc.F("settings.window.save_failed", ex.Message);
             return;
         }
 

@@ -5,6 +5,7 @@ using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Yuri.Localization;
 using Yuri.Services;
 using Yuri.Styles;
 
@@ -69,18 +70,19 @@ public sealed class ContextUsageIndicator : UserControl
         var percent = usage.Percent;
         var isWarning = ratio >= 0.9;
 
-        _text.Text = $"~{FormatTokens(usage.UsedTokens)} / {FormatTokens(usage.LimitTokens)} токенов ({percent}%)";
+        _text.Text = Loc.F("context.usage", FormatTokens(usage.UsedTokens), FormatTokens(usage.LimitTokens), percent);
         _text.Foreground = isWarning ? AppTheme.ErrorBrush : AppTheme.SecondaryForeground;
 
         _fill.Width = BarWidth * ratio;
         _fill.IsVisible = ratio > 0;
         _fill.Background = isWarning ? AppTheme.ErrorBrush : AppTheme.AccentBrush;
 
-        var tooltip =
-            $"Системный промпт: ~{FormatTokens(usage.SystemTokens)} токенов\n" +
-            $"Сообщения: ~{FormatTokens(usage.MessageTokens)} токенов\n" +
-            $"Вложения: ~{FormatTokens(usage.AttachmentTokens)} токенов\n" +
-            $"Лимит профиля: {usage.LimitTokens} токенов";
+        var tooltip = Loc.F(
+            "context.tooltip",
+            FormatTokens(usage.SystemTokens),
+            FormatTokens(usage.MessageTokens),
+            FormatTokens(usage.AttachmentTokens),
+            usage.LimitTokens);
         ToolTip.SetTip(_root, tooltip);
     }
 

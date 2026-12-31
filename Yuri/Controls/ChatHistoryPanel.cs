@@ -7,7 +7,9 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Yuri.Localization;
 using Yuri.Models;
+using Yuri.Styles;
 using static Yuri.Styles.AppTheme;
 
 namespace Yuri.Controls;
@@ -45,7 +47,7 @@ public class ChatHistoryPanel : UserControl
         _root = new Border
         {
             Background = SurfaceBackground,
-            BorderBrush = BorderBrush,
+            BorderBrush = AppTheme.BorderBrush,
             BorderThickness = new Thickness(0, 0, 1, 0),
             Child = views
         };
@@ -100,19 +102,19 @@ public class ChatHistoryPanel : UserControl
     {
         var title = new TextBlock
         {
-            Text = "Чаты",
-            Foreground = Foreground,
+            Text = Loc.T("history.title"),
+            Foreground = AppTheme.Foreground,
             FontWeight = FontWeight.SemiBold,
             VerticalAlignment = VerticalAlignment.Center
         };
 
         var createButton = CreateIconButton(
             new TextBlock { Text = "+", Foreground = AccentBrush, VerticalAlignment = VerticalAlignment.Center },
-            "Создать чат",
+            Loc.T("history.create"),
             () => CreateChatRequested?.Invoke());
         var closeButton = CreateIconButton(
             new TextBlock { Text = "✕", Foreground = SecondaryForeground, VerticalAlignment = VerticalAlignment.Center },
-            "Закрыть панель",
+            Loc.T("history.close"),
             () => CloseRequested?.Invoke());
 
         var header = new Grid
@@ -150,8 +152,8 @@ public class ChatHistoryPanel : UserControl
     {
         return new TextBlock
         {
-            Text = "Ч\nа\nт\nы",
-            Foreground = Foreground,
+            Text = Loc.T("history.collapsed_title"),
+            Foreground = AppTheme.Foreground,
             FontWeight = FontWeight.SemiBold,
             TextAlignment = TextAlignment.Center,
             HorizontalAlignment = HorizontalAlignment.Center,
@@ -178,7 +180,7 @@ public class ChatHistoryPanel : UserControl
         var titleText = new TextBlock
         {
             Text = chat.Title,
-            Foreground = isActive ? AccentForeground : Foreground,
+            Foreground = isActive ? AccentForeground : AppTheme.Foreground,
             TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center
         };
@@ -194,7 +196,7 @@ public class ChatHistoryPanel : UserControl
         };
         var pinButton = CreateIconButton(
             pinText,
-            chat.IsPinned ? "Открепить чат" : "Закрепить чат",
+            chat.IsPinned ? Loc.T("history.unpin") : Loc.T("history.pin"),
             () => PinToggleRequested?.Invoke(chat),
             () => itemHovered || isActive);
 
@@ -207,7 +209,7 @@ public class ChatHistoryPanel : UserControl
         };
         var deleteButton = CreateIconButton(
             deleteText,
-            "Удалить чат",
+            Loc.T("history.delete"),
             () => DeleteChatRequested?.Invoke(chat),
             () => itemHovered || isActive);
 
@@ -244,7 +246,7 @@ public class ChatHistoryPanel : UserControl
         {
             item.Background = itemHovered ? AccentHoverBrush : baseBackground;
             var highlighted = itemHovered || isActive;
-            titleText.Foreground = highlighted ? AccentForeground : Foreground;
+            titleText.Foreground = highlighted ? AccentForeground : AppTheme.Foreground;
             pinText.Foreground = highlighted ? AccentForeground : pinNormalForeground;
             deleteText.Foreground = highlighted ? AccentForeground : deleteNormalForeground;
         }

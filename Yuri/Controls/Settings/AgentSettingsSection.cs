@@ -9,6 +9,7 @@ using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
+using Yuri.Localization;
 using Yuri.Models;
 using Yuri.Models.Settings;
 using Yuri.Services;
@@ -21,34 +22,34 @@ public class AgentSettingsSection : ISettingsCategory
     private const double FieldSpacing = 4;
     private const double GroupSpacing = 12;
 
-    private static readonly (string Name, string Title)[] ToolRows =
+    private static readonly (string Name, string DescriptionKey)[] ToolRows =
     {
-        (AgentToolNames.ListFiles, "list_files — список файлов"),
-        (AgentToolNames.ReadFile, "read_file — чтение файла"),
-        (AgentToolNames.SearchText, "search_text — поиск по тексту"),
-        (AgentToolNames.ReadSkill, "read_skill — загрузка навыка"),
-        (AgentToolNames.WriteFile, "write_file — создание/перезапись файла"),
-        (AgentToolNames.EditFile, "edit_file — редактирование файла"),
-        (AgentToolNames.DeleteFile, "delete_file — удаление файла"),
-        (AgentToolNames.GetFileInfo, "get_file_info — сведения о файле/папке"),
-        (AgentToolNames.CreateDirectory, "create_directory — создание папки"),
-        (AgentToolNames.CopyFile, "copy_file — копирование файла"),
-        (AgentToolNames.MoveFile, "move_file — перемещение/переименование"),
-        (AgentToolNames.BatchCreateDirectories, "batch_create_directories — пакетное создание папок"),
-        (AgentToolNames.BatchCopyFiles, "batch_copy_files — пакетное копирование файлов"),
-        (AgentToolNames.BatchMoveFiles, "batch_move_files — пакетное перемещение файлов"),
-        (AgentToolNames.BatchDeleteFiles, "batch_delete_files — пакетное удаление файлов"),
-        (AgentToolNames.ListArchive, "list_archive — просмотр .zip/.7z архива"),
-        (AgentToolNames.ExtractArchive, "extract_archive — распаковка .zip/.7z архива"),
-        (AgentToolNames.BatchExtractArchive, "batch_extract_archive — пакетная распаковка .zip/.7z"),
-        (AgentToolNames.CreateArchive, "create_archive — создание .zip архива"),
-        (AgentToolNames.ReadImage, "read_image — чтение изображения"),
-        (AgentToolNames.FindFiles, "find_files — поиск файлов по маске"),
-        (AgentToolNames.RunCommand, "run_command — выполнение команды терминала"),
-        (AgentToolNames.FetchUrl, "fetch_url — загрузка веб-страницы"),
-        (AgentToolNames.WebSearch, "web_search — поиск в интернете"),
-        (AgentToolNames.ReadClipboard, "read_clipboard — чтение буфера обмена"),
-        (AgentToolNames.WriteClipboard, "write_clipboard — запись в буфер обмена")
+        (AgentToolNames.ListFiles, "settings.agent.tool.list_files"),
+        (AgentToolNames.ReadFile, "settings.agent.tool.read_file"),
+        (AgentToolNames.SearchText, "settings.agent.tool.search_text"),
+        (AgentToolNames.ReadSkill, "settings.agent.tool.read_skill"),
+        (AgentToolNames.WriteFile, "settings.agent.tool.write_file"),
+        (AgentToolNames.EditFile, "settings.agent.tool.edit_file"),
+        (AgentToolNames.DeleteFile, "settings.agent.tool.delete_file"),
+        (AgentToolNames.GetFileInfo, "settings.agent.tool.get_file_info"),
+        (AgentToolNames.CreateDirectory, "settings.agent.tool.create_directory"),
+        (AgentToolNames.CopyFile, "settings.agent.tool.copy_file"),
+        (AgentToolNames.MoveFile, "settings.agent.tool.move_file"),
+        (AgentToolNames.BatchCreateDirectories, "settings.agent.tool.batch_create_directories"),
+        (AgentToolNames.BatchCopyFiles, "settings.agent.tool.batch_copy_files"),
+        (AgentToolNames.BatchMoveFiles, "settings.agent.tool.batch_move_files"),
+        (AgentToolNames.BatchDeleteFiles, "settings.agent.tool.batch_delete_files"),
+        (AgentToolNames.ListArchive, "settings.agent.tool.list_archive"),
+        (AgentToolNames.ExtractArchive, "settings.agent.tool.extract_archive"),
+        (AgentToolNames.BatchExtractArchive, "settings.agent.tool.batch_extract_archive"),
+        (AgentToolNames.CreateArchive, "settings.agent.tool.create_archive"),
+        (AgentToolNames.ReadImage, "settings.agent.tool.read_image"),
+        (AgentToolNames.FindFiles, "settings.agent.tool.find_files"),
+        (AgentToolNames.RunCommand, "settings.agent.tool.run_command"),
+        (AgentToolNames.FetchUrl, "settings.agent.tool.fetch_url"),
+        (AgentToolNames.WebSearch, "settings.agent.tool.web_search"),
+        (AgentToolNames.ReadClipboard, "settings.agent.tool.read_clipboard"),
+        (AgentToolNames.WriteClipboard, "settings.agent.tool.write_clipboard")
     };
 
     private readonly AgentSettings _settings;
@@ -67,7 +68,7 @@ public class AgentSettingsSection : ISettingsCategory
     private TextBlock _skillsStatus = null!;
     private bool _loadingSkills;
 
-    public string Title => "Агент и навыки";
+    public string Title => Loc.T("settings.agent.title");
     public string Icon => "🤖";
 
     public AgentSettingsSection(AgentSettings settings)
@@ -100,8 +101,10 @@ public class AgentSettingsSection : ISettingsCategory
             || stepsValue < AgentSettings.MinToolStepsPerResponse
             || stepsValue > AgentSettings.MaxToolStepsPerResponseLimit)
         {
-            error = $"Максимум шагов инструментов должен быть целым числом от " +
-                    $"{AgentSettings.MinToolStepsPerResponse} до {AgentSettings.MaxToolStepsPerResponseLimit}.";
+            error = Loc.F(
+                "settings.agent.error.max_steps",
+                AgentSettings.MinToolStepsPerResponse,
+                AgentSettings.MaxToolStepsPerResponseLimit);
             return false;
         }
 
@@ -145,20 +148,19 @@ public class AgentSettingsSection : ISettingsCategory
         _defaultModeCombo = new ComboBox
         {
             MinWidth = 220,
-            ItemsSource = new[] { "Ручной", "Автопилот" },
+            ItemsSource = new[] { Loc.T("settings.agent.mode.manual"), Loc.T("settings.agent.mode.autopilot") },
             SelectedIndex = _settings.DefaultConfirmationMode == AgentConfirmationMode.Autopilot ? 1 : 0
         };
         AutomationProperties.SetAutomationId(_defaultModeCombo, "Settings.Agent.DefaultConfirmationMode");
 
-        var hint = CreateHint(
-            "Профиль подтверждений для новых чатов. В каждом чате его можно переключить отдельно.");
+        var hint = CreateHint(Loc.T("settings.agent.default.hint"));
 
         var panel = new StackPanel { Spacing = FieldSpacing };
-        panel.Children.Add(CreateLabel("Режим подтверждений по умолчанию"));
+        panel.Children.Add(CreateLabel(Loc.T("settings.agent.default.label")));
         panel.Children.Add(_defaultModeCombo);
         panel.Children.Add(hint);
 
-        return CreateGroup("Режим по умолчанию", panel);
+        return CreateGroup(Loc.T("settings.agent.default.group"), panel);
     }
 
     private Control CreateStepLimitGroup()
@@ -183,14 +185,15 @@ public class AgentSettingsSection : ISettingsCategory
         AutomationProperties.SetAutomationId(_maxToolStepsBox, "Settings.Agent.MaxToolStepsPerResponse");
 
         var panel = new StackPanel { Spacing = FieldSpacing };
-        panel.Children.Add(CreateLabel("Максимум шагов инструментов на один ответ"));
+        panel.Children.Add(CreateLabel(Loc.T("settings.agent.steps.label")));
         panel.Children.Add(_maxToolStepsBox);
-        panel.Children.Add(CreateHint(
-            $"Допустимо от {AgentSettings.MinToolStepsPerResponse} до {AgentSettings.MaxToolStepsPerResponseLimit} шагов " +
-            $"(по умолчанию {AgentSettings.DefaultToolStepsPerResponse}). При достижении 80% лимита модель получит " +
-            "системное напоминание подвести промежуточный итог."));
+        panel.Children.Add(CreateHint(Loc.F(
+            "settings.agent.steps.hint",
+            AgentSettings.MinToolStepsPerResponse,
+            AgentSettings.MaxToolStepsPerResponseLimit,
+            AgentSettings.DefaultToolStepsPerResponse)));
 
-        return CreateGroup("Лимит шагов инструментов", panel);
+        return CreateGroup(Loc.T("settings.agent.steps.group"), panel);
     }
 
     private Control CreatePolicyGroup()
@@ -203,18 +206,18 @@ public class AgentSettingsSection : ISettingsCategory
             RowSpacing = 6
         };
 
-        AddPolicyCell(grid, 0, 0, CreateHeader("Инструмент"));
-        AddPolicyCell(grid, 1, 0, CreateHeader("Ручной: без подтверждения"));
-        AddPolicyCell(grid, 2, 0, CreateHeader("Автопилот: спрашивать"));
+        AddPolicyCell(grid, 0, 0, CreateHeader(Loc.T("settings.agent.policy.tool")));
+        AddPolicyCell(grid, 1, 0, CreateHeader(Loc.T("settings.agent.policy.manual")));
+        AddPolicyCell(grid, 2, 0, CreateHeader(Loc.T("settings.agent.policy.autopilot")));
 
         var rowIndex = 1;
-        foreach (var (name, title) in ToolRows)
+        foreach (var (name, descriptionKey) in ToolRows)
         {
             grid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
 
             var label = new TextBlock
             {
-                Text = title,
+                Text = $"{name} — {Loc.T(descriptionKey)}",
                 Foreground = Foreground,
                 FontSize = 12,
                 VerticalAlignment = VerticalAlignment.Center,
@@ -228,7 +231,7 @@ public class AgentSettingsSection : ISettingsCategory
                 VerticalAlignment = VerticalAlignment.Center
             };
             AutomationProperties.SetAutomationId(manualCheck, $"Settings.Agent.Manual.{name}");
-            AutomationProperties.SetName(manualCheck, $"Ручной режим: {name} без подтверждения");
+            AutomationProperties.SetName(manualCheck, Loc.F("settings.agent.policy.manual_name", name));
 
             var autopilotCheck = new CheckBox
             {
@@ -237,7 +240,7 @@ public class AgentSettingsSection : ISettingsCategory
                 VerticalAlignment = VerticalAlignment.Center
             };
             AutomationProperties.SetAutomationId(autopilotCheck, $"Settings.Agent.Autopilot.{name}");
-            AutomationProperties.SetName(autopilotCheck, $"Автопилот: подтверждать {name}");
+            AutomationProperties.SetName(autopilotCheck, Loc.F("settings.agent.policy.autopilot_name", name));
 
             _manualChecks[name] = manualCheck;
             _autopilotChecks[name] = autopilotCheck;
@@ -248,15 +251,13 @@ public class AgentSettingsSection : ISettingsCategory
             rowIndex++;
         }
 
-        var hint = CreateHint(
-            "В ручном режиме отмеченные инструменты выполняются сразу, остальные спрашивают подтверждение. " +
-            "В автопилоте всё выполняется автоматически, кроме отмеченных инструментов.");
+        var hint = CreateHint(Loc.T("settings.agent.policy.hint"));
 
         var panel = new StackPanel { Spacing = 8 };
         panel.Children.Add(grid);
         panel.Children.Add(hint);
 
-        return CreateGroup("Политика подтверждений", panel);
+        return CreateGroup(Loc.T("settings.agent.policy.group"), panel);
     }
 
     private Control CreateDirectoriesGroup()
@@ -268,11 +269,11 @@ public class AgentSettingsSection : ISettingsCategory
         _directoryInput.PlaceholderText = @"C:\Projects\MyApp";
         AutomationProperties.SetAutomationId(_directoryInput, "Settings.Agent.DirectoryInput");
 
-        var addButton = new Button { Content = "Добавить" };
+        var addButton = new Button { Content = Loc.T("settings.agent.add") };
         AutomationProperties.SetAutomationId(addButton, "Settings.Agent.AddDirectory");
         addButton.Click += (_, _) => AddDirectoryFromInput();
 
-        var browseButton = new Button { Content = "Выбрать папку…" };
+        var browseButton = new Button { Content = Loc.T("settings.agent.browse") };
         AutomationProperties.SetAutomationId(browseButton, "Settings.Agent.BrowseDirectory");
         browseButton.Click += async (_, _) => await BrowseDirectoryAsync(browseButton);
 
@@ -291,12 +292,12 @@ public class AgentSettingsSection : ISettingsCategory
         _directoriesStatus = CreateHint("");
 
         var panel = new StackPanel { Spacing = FieldSpacing };
-        panel.Children.Add(CreateLabel("Разрешённые рабочие директории"));
+        panel.Children.Add(CreateLabel(Loc.T("settings.agent.directories.label")));
         panel.Children.Add(_directoriesPanel);
         panel.Children.Add(inputRow);
         panel.Children.Add(_directoriesStatus);
 
-        return CreateGroup("Рабочие директории", panel);
+        return CreateGroup(Loc.T("settings.agent.directories.group"), panel);
     }
 
     private Control CreateFiltersGroup()
@@ -305,7 +306,7 @@ public class AgentSettingsSection : ISettingsCategory
         _includeBox.AcceptsReturn = true;
         _includeBox.TextWrapping = TextWrapping.Wrap;
         _includeBox.MinHeight = 64;
-        _includeBox.PlaceholderText = "Пусто — разрешить все файлы. Например: src/**, *.cs";
+        _includeBox.PlaceholderText = Loc.T("settings.agent.filters.include_placeholder");
         AutomationProperties.SetAutomationId(_includeBox, "Settings.Agent.IncludePatterns");
 
         _excludeBox = CreateTextBox(string.Join(Environment.NewLine, _settings.ExcludePatterns));
@@ -316,23 +317,22 @@ public class AgentSettingsSection : ISettingsCategory
         AutomationProperties.SetAutomationId(_excludeBox, "Settings.Agent.ExcludePatterns");
 
         var panel = new StackPanel { Spacing = FieldSpacing };
-        panel.Children.Add(CreateLabel("Правила включения (маски, по одному на строке)"));
+        panel.Children.Add(CreateLabel(Loc.T("settings.agent.filters.include_label")));
         panel.Children.Add(_includeBox);
-        panel.Children.Add(CreateLabel("Правила исключения (маски и имена папок, по одному на строке)"));
+        panel.Children.Add(CreateLabel(Loc.T("settings.agent.filters.exclude_label")));
         panel.Children.Add(_excludeBox);
-        panel.Children.Add(CreateHint(
-            "Поддерживаются маски * и ?. Исключения применяются и к глобальным, и к локальным путям чата."));
+        panel.Children.Add(CreateHint(Loc.T("settings.agent.filters.hint")));
 
-        return CreateGroup("Фильтры путей", panel);
+        return CreateGroup(Loc.T("settings.agent.filters.group"), panel);
     }
 
     private Control CreateSkillsGroup()
     {
-        var openFolderButton = new Button { Content = "Открыть папку" };
+        var openFolderButton = new Button { Content = Loc.T("settings.agent.skills.open_folder") };
         AutomationProperties.SetAutomationId(openFolderButton, "Settings.Agent.OpenSkillsFolder");
         openFolderButton.Click += (_, _) => OpenSkillsFolder();
 
-        var refreshButton = new Button { Content = "Обновить список" };
+        var refreshButton = new Button { Content = Loc.T("settings.agent.skills.refresh") };
         AutomationProperties.SetAutomationId(refreshButton, "Settings.Agent.RefreshSkills");
         refreshButton.Click += (_, _) => RefreshSkills(GetCheckedSkillIds());
 
@@ -348,16 +348,14 @@ public class AgentSettingsSection : ISettingsCategory
         _skillsStatus = CreateHint("");
 
         var panel = new StackPanel { Spacing = FieldSpacing };
-        panel.Children.Add(CreateLabel($"Папка навыков: {SkillService.SkillsDirectory}"));
+        panel.Children.Add(CreateLabel(Loc.F("settings.agent.skills.folder", SkillService.SkillsDirectory)));
         panel.Children.Add(buttons);
         panel.Children.Add(_skillsStatus);
         panel.Children.Add(_skillsPanel);
-        panel.Children.Add(CreateHint(
-            "Навыки хранятся как .md файлы. Отмеченные навыки активны по умолчанию для новых чатов; " +
-            "в конкретном чате их можно включить или отключить отдельно."));
+        panel.Children.Add(CreateHint(Loc.T("settings.agent.skills.hint")));
 
         RefreshSkills(_settings.DefaultSkillIds.ToHashSet(StringComparer.OrdinalIgnoreCase));
-        return CreateGroup("Навыки (Skills)", panel);
+        return CreateGroup(Loc.T("settings.agent.skills.group"), panel);
     }
 
     private void RefreshDirectories()
@@ -366,7 +364,7 @@ public class AgentSettingsSection : ISettingsCategory
 
         if (_settings.AllowedDirectories.Count == 0)
         {
-            _directoriesPanel.Children.Add(CreateHint("Пока нет разрешённых директорий. Добавьте хотя бы одну папку."));
+            _directoriesPanel.Children.Add(CreateHint(Loc.T("settings.agent.directories.empty")));
             return;
         }
 
@@ -389,7 +387,7 @@ public class AgentSettingsSection : ISettingsCategory
                 VerticalAlignment = VerticalAlignment.Center
             };
             AutomationProperties.SetAutomationId(removeButton, $"Settings.Agent.RemoveDirectory.{directory}");
-            AutomationProperties.SetName(removeButton, $"Удалить директорию {directory}");
+            AutomationProperties.SetName(removeButton, Loc.F("settings.agent.directories.remove_name", directory));
             removeButton.Click += (_, _) =>
             {
                 _settings.AllowedDirectories.Remove(directory);
@@ -424,7 +422,7 @@ public class AgentSettingsSection : ISettingsCategory
         if (raw.Length == 0)
         {
             _directoriesStatus.Foreground = ErrorBrush;
-            _directoriesStatus.Text = "Укажите путь к директории.";
+            _directoriesStatus.Text = Loc.T("settings.agent.directories.error.empty");
             return;
         }
 
@@ -436,14 +434,14 @@ public class AgentSettingsSection : ISettingsCategory
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
         {
             _directoriesStatus.Foreground = ErrorBrush;
-            _directoriesStatus.Text = "Некорректный путь.";
+            _directoriesStatus.Text = Loc.T("settings.agent.directories.error.invalid");
             return;
         }
 
         if (!Directory.Exists(fullPath))
         {
             _directoriesStatus.Foreground = ErrorBrush;
-            _directoriesStatus.Text = "Директория не найдена.";
+            _directoriesStatus.Text = Loc.T("settings.agent.directories.error.not_found");
             return;
         }
 
@@ -456,7 +454,7 @@ public class AgentSettingsSection : ISettingsCategory
                 string.Equals(existing, fullPath, StringComparison.OrdinalIgnoreCase)))
         {
             _directoriesStatus.Foreground = SecondaryForeground;
-            _directoriesStatus.Text = "Эта директория уже добавлена.";
+            _directoriesStatus.Text = Loc.T("settings.agent.directories.error.duplicate");
             return;
         }
 
@@ -475,7 +473,7 @@ public class AgentSettingsSection : ISettingsCategory
 
             var folders = await topLevel.StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
             {
-                Title = "Выберите рабочую директорию",
+                Title = Loc.T("settings.agent.directories.picker_title"),
                 AllowMultiple = false
             });
 
@@ -488,7 +486,7 @@ public class AgentSettingsSection : ISettingsCategory
         catch (Exception ex)
         {
             _directoriesStatus.Foreground = ErrorBrush;
-            _directoriesStatus.Text = $"Не удалось выбрать папку: {ex.Message}";
+            _directoriesStatus.Text = Loc.F("settings.agent.directories.picker_failed", ex.Message);
         }
     }
 
@@ -506,11 +504,11 @@ public class AgentSettingsSection : ISettingsCategory
 
             if (skills.Count == 0)
             {
-                _skillsStatus.Text = "Навыки не найдены. Добавьте .md файлы в папку навыков.";
+                _skillsStatus.Text = Loc.T("settings.agent.skills.empty");
                 return;
             }
 
-            _skillsStatus.Text = $"Доступно навыков: {skills.Count}";
+            _skillsStatus.Text = Loc.F("settings.agent.skills.count", skills.Count);
             foreach (var skill in skills)
             {
                 var check = new CheckBox
@@ -524,7 +522,7 @@ public class AgentSettingsSection : ISettingsCategory
                     VerticalAlignment = VerticalAlignment.Top
                 };
                 AutomationProperties.SetAutomationId(check, $"Settings.Agent.Skill.{skill.Id}");
-                AutomationProperties.SetName(check, $"Навык по умолчанию: {skill.Name}");
+                AutomationProperties.SetName(check, Loc.F("settings.agent.skills.default_name", skill.Name));
                 ToolTip.SetTip(check, $"{skill.Id}.md\n{skill.FilePath}");
 
                 _skillChecks[skill.Id] = check;
@@ -559,7 +557,7 @@ public class AgentSettingsSection : ISettingsCategory
         catch (Exception ex)
         {
             _skillsStatus.Foreground = ErrorBrush;
-            _skillsStatus.Text = $"Не удалось открыть папку: {ex.Message}";
+            _skillsStatus.Text = Loc.F("settings.agent.skills.open_failed", ex.Message);
         }
     }
 

@@ -1,11 +1,12 @@
 using System;
+using Yuri.Localization;
 
 namespace Yuri.Models.Settings;
 
 public class ModelProfile
 {
     public Guid Id { get; set; } = Guid.NewGuid();
-    public string DisplayName { get; set; } = "Новая модель";
+    public string DisplayName { get; set; } = Loc.T("profile.default_name");
     public string ModelId { get; set; } = "";
     public ProviderRouting Routing { get; set; } = new();
     public int ContextLimit { get; set; } = 100000;
@@ -34,7 +35,7 @@ public class ModelProfile
     {
         var copy = Clone();
         copy.Id = Guid.NewGuid();
-        copy.DisplayName = $"{DisplayName} (копия)";
+        copy.DisplayName = Loc.F("profile.copy_name", DisplayName);
         return copy;
     }
 }

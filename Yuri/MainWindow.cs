@@ -15,6 +15,7 @@ using System.Text.Json;
 using Yuri.Controls;
 using Yuri.Controls.Markdown;
 using Yuri.Controls.Settings;
+using Yuri.Localization;
 using Yuri.Models;
 using Yuri.Models.Settings;
 using Yuri.Services;
@@ -40,15 +41,16 @@ public class MainWindow : Window
     private const double BubbleCornerRadius = 8;
     private const double BubbleMaxWidth = 600;
 
-    private const string InputPlaceholder = "Введите сообщение...";
-    private const string SendButtonText = "Отправить";
-    private const string StopButtonText = "Стоп";
-    private const string DefaultChatTitle = "Новый чат";
+    private static string InputPlaceholder => Loc.T("main.input.placeholder");
+    private static string SendButtonText => Loc.T("main.send");
+    private static string StopButtonText => Loc.T("main.stop");
+    private static string DefaultChatTitle => Loc.T("chat.default_title");
+    private static bool IsDefaultChatTitle(string? title) =>
+        string.Equals(title, DefaultChatTitle, StringComparison.OrdinalIgnoreCase)
+        || string.Equals(title, "Новый чат", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(title, "New chat", StringComparison.OrdinalIgnoreCase);
     private const int MaxChatTitleLength = 30;
-    private const string EmptyAgentFinalReminder =
-        "Инструменты уже выполнены, их результаты находятся выше в сообщениях с ролью tool. " +
-        "Дай пользователю итоговый ответ по результатам выполнения инструментов: кратко объясни, " +
-        "что сделано и что показали результаты. Не завершай ответ пустым сообщением.";
+    private static string EmptyAgentFinalReminder => Loc.T("main.prompt.empty_final_reminder");
 
     private static readonly HashSet<string> ParallelReadOnlyTools = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -100,20 +102,17 @@ public class MainWindow : Window
     private static string BuildSoftStepLimitReminder(int used, int limit)
     {
         var remaining = Math.Max(0, limit - used);
-        return $"Выполнено {used} из {limit} шагов инструментов, осталось {remaining}. " +
-               "Осталось мало шагов: подведи промежуточный итог или сообщи пользователю, что для продолжения " +
-               "потребуется новое сообщение. Не начинай новые длинные цепочки вызовов без необходимости.";
+        return Loc.F("main.prompt.soft_step_limit", used, limit, remaining);
     }
 
     private static string BuildStepLimitNotice(int limit)
     {
-        return $"Достигнут лимит шагов агента ({limit}). Отправьте новое сообщение с просьбой продолжить.";
+        return Loc.F("main.step_limit_notice", limit);
     }
 
     private static string BuildLoopNotice(string toolName)
     {
-        return $"Обнаружено зацикливание: инструмент «{toolName}» вызван 3 раза подряд с одинаковыми " +
-               "аргументами. Выполнение остановлено — уточните задачу или измените запрос.";
+        return Loc.F("main.loop_notice", toolName);
     }
 
     private readonly IChatTransport _transport;
@@ -167,6 +166,7 @@ public class MainWindow : Window
         _store = store;
         _settingsStore = settingsStore ?? new SettingsStore();
         _settings = _settingsStore.Load();
+        Loc.SetLanguage(_settings.Language);
         if (SkillService.EnsureDefaultSkills(_settings.Agent))
             SaveSettingsQuietly();
         _transport = transport ?? new OpenAiChatTransport(() => _settings.Llm);
@@ -287,12 +287,12 @@ public class MainWindow : Window
 
     private Control BuildTopBar()
     {
-        _historyToggle = new Button { Content = "☰ История" };
-        ToolTip.SetTip(_historyToggle, "Свернуть или развернуть панель истории");
+        _historyToggle = new Button { Content = Loc.T("main.history_button") };
+        ToolTip.SetTip(_historyToggle, Loc.T("main.history_tooltip"));
         _historyToggle.Click += OnHistoryToggleClicked;
 
-        _settingsButton = new Button { Content = "⚙ Настройки" };
-        ToolTip.SetTip(_settingsButton, "Открыть настройки");
+        _settingsButton = new Button { Content = Loc.T("main.settings_button") };
+        ToolTip.SetTip(_settingsButton, Loc.T("main.settings_tooltip"));
         _settingsButton.Click += OnSettingsClicked;
 
         _chatTitle = new TextBlock
@@ -311,7 +311,7 @@ public class MainWindow : Window
             VerticalAlignment = VerticalAlignment.Center
         };
         Avalonia.Automation.AutomationProperties.SetAutomationId(_modelCombo, "Main.ModelCombo");
-        ToolTip.SetTip(_modelCombo, "Активный профиль модели");
+        ToolTip.SetTip(_modelCombo, Loc.T("main.model_combo_tooltip"));
         _modelCombo.SelectionChanged += OnModelSelectionChanged;
 
         var bar = new Grid
@@ -376,6 +376,9 @@ public class MainWindow : Window
         RefreshModelCombo();
         UpdateComposerAgentUi();
         RefreshContextUsage();
+
+        if (!string.Equals(_settings.Language, Loc.CurrentCode, StringComparison.OrdinalIgnoreCase))
+            ShowNotice(Loc.T("settings.general.restart_notice"));
     }
 
     private void SaveSettingsQuietly()
@@ -437,8 +440,8 @@ public class MainWindow : Window
             VerticalContentAlignment = VerticalAlignment.Center
         };
         Avalonia.Automation.AutomationProperties.SetAutomationId(_attachButton, "Composer.Attach");
-        Avalonia.Automation.AutomationProperties.SetName(_attachButton, "Прикрепить файлы");
-        ToolTip.SetTip(_attachButton, "Прикрепить файлы");
+        Avalonia.Automation.AutomationProperties.SetName(_attachButton, Loc.T("main.attach"));
+        ToolTip.SetTip(_attachButton, Loc.T("main.attach"));
         _attachButton.Click += OnAttachClicked;
 
         _send = CreateSendButton();
@@ -472,7 +475,7 @@ public class MainWindow : Window
         noticeClose.Resources["ButtonBorderBrushPointerOver"] = Brushes.Transparent;
         noticeClose.Resources["ButtonBorderBrushPressed"] = Brushes.Transparent;
         Avalonia.Automation.AutomationProperties.SetAutomationId(noticeClose, "Composer.Notice.Close");
-        Avalonia.Automation.AutomationProperties.SetName(noticeClose, "Закрыть уведомление");
+        Avalonia.Automation.AutomationProperties.SetName(noticeClose, Loc.T("main.notice_close"));
         noticeClose.Click += (_, _) => HideNotice();
 
         var noticeGrid = new Grid
@@ -527,10 +530,10 @@ public class MainWindow : Window
             VerticalAlignment = VerticalAlignment.Center
         };
 
-        _modeChatButton = CreateSegmentedButton("Чат", "Composer.Mode.Chat", OnModeChatClicked);
-        ToolTip.SetTip(_modeChatButton, "Обычный режим чата: инструменты и навыки отключены");
-        _modeAgentButton = CreateSegmentedButton("Агент", "Composer.Mode.Agent", OnModeAgentClicked);
-        ToolTip.SetTip(_modeAgentButton, "Агентский режим: доступ к файлам и навыкам");
+        _modeChatButton = CreateSegmentedButton(Loc.T("main.mode.chat"), "Composer.Mode.Chat", OnModeChatClicked);
+        ToolTip.SetTip(_modeChatButton, Loc.T("main.mode.chat_tip"));
+        _modeAgentButton = CreateSegmentedButton(Loc.T("main.mode.agent"), "Composer.Mode.Agent", OnModeAgentClicked);
+        ToolTip.SetTip(_modeAgentButton, Loc.T("main.mode.agent_tip"));
         var modePanel = new StackPanel
         {
             Orientation = Orientation.Horizontal,
@@ -539,10 +542,10 @@ public class MainWindow : Window
         modePanel.Children.Add(_modeChatButton);
         modePanel.Children.Add(_modeAgentButton);
 
-        _manualProfileButton = CreateSegmentedButton("Ручной", "Composer.Profile.Manual", OnManualProfileClicked);
-        ToolTip.SetTip(_manualProfileButton, "Опасные действия требуют подтверждения");
-        _autopilotProfileButton = CreateSegmentedButton("Автопилот", "Composer.Profile.Autopilot", OnAutopilotProfileClicked);
-        ToolTip.SetTip(_autopilotProfileButton, "Инструменты выполняются автоматически по политике автопилота");
+        _manualProfileButton = CreateSegmentedButton(Loc.T("main.profile.manual"), "Composer.Profile.Manual", OnManualProfileClicked);
+        ToolTip.SetTip(_manualProfileButton, Loc.T("main.profile.manual_tip"));
+        _autopilotProfileButton = CreateSegmentedButton(Loc.T("main.profile.autopilot"), "Composer.Profile.Autopilot", OnAutopilotProfileClicked);
+        ToolTip.SetTip(_autopilotProfileButton, Loc.T("main.profile.autopilot_tip"));
         var profilePanel = new StackPanel
         {
             Orientation = Orientation.Horizontal,
@@ -553,13 +556,13 @@ public class MainWindow : Window
 
         _chatContextChip = new Button
         {
-            Content = "📁 Контекст чата",
+            Content = Loc.T("main.context_chip"),
             FontSize = 12,
             Padding = new Thickness(8, 4),
             VerticalAlignment = VerticalAlignment.Center
         };
         Avalonia.Automation.AutomationProperties.SetAutomationId(_chatContextChip, "Composer.ChatContext");
-        Avalonia.Automation.AutomationProperties.SetName(_chatContextChip, "Контекст текущего чата");
+        Avalonia.Automation.AutomationProperties.SetName(_chatContextChip, Loc.T("main.context_chip_name"));
         _chatContextChip.Click += OnChatContextChipClicked;
 
         _agentControlsPanel = new StackPanel
@@ -672,15 +675,13 @@ public class MainWindow : Window
         var extraCount = chat.ExtraDirectories.Count + chat.ExtraFiles.Count + chat.ExtraExcludePatterns.Count;
         var enabledSkills = SkillService.GetEnabledSkills(chat, _settings.Agent).Count;
         _chatContextChip.Content = extraCount > 0 || enabledSkills > 0
-            ? $"📁 Контекст чата ({extraCount + enabledSkills})"
-            : "📁 Контекст чата";
+            ? Loc.F("main.context_chip_count", extraCount + enabledSkills)
+            : Loc.T("main.context_chip");
 
         var globalDirs = _settings.Agent.AllowedDirectories.Count;
         ToolTip.SetTip(
             _chatContextChip,
-            $"Глобальных директорий: {globalDirs}\n" +
-            $"Локальных путей: {extraCount}\n" +
-            $"Активных навыков: {enabledSkills}");
+            Loc.F("main.context_tooltip", globalDirs, extraCount, enabledSkills));
     }
 
     private void OnModeChatClicked(object? sender, RoutedEventArgs e)
@@ -769,7 +770,7 @@ public class MainWindow : Window
 
         var headerText = new TextBlock
         {
-            Text = "Контекст чата",
+            Text = Loc.T("chat_context.title"),
             Foreground = AppTheme.Foreground,
             FontSize = 14,
             FontWeight = FontWeight.SemiBold,
@@ -803,38 +804,38 @@ public class MainWindow : Window
         root.Children.Add(header);
 
         root.Children.Add(CreateContextSection(
-            "Глобальные директории (наследуются)",
+            Loc.T("chat_context.global_dirs"),
             CreateContextPathList(
                 _settings.Agent.AllowedDirectories,
                 _settings.Agent.AllowedDirectories.Count == 0
-                    ? "В настройках пока нет разрешённых директорий."
+                    ? Loc.T("chat_context.no_global_dirs")
                     : null)));
 
         root.Children.Add(CreateContextSection(
-            "Дополнительные папки этого чата",
+            Loc.T("chat_context.local_dirs"),
             CreateLocalPathsSection(
                 chat,
                 chat.ExtraDirectories,
                 isDirectory: true,
-                "Добавить папку...",
-                "Выбрать папку…")));
+                Loc.T("chat_context.add_dir_placeholder"),
+                Loc.T("chat_context.browse_dir"))));
 
         root.Children.Add(CreateContextSection(
-            "Конкретные файлы этого чата",
+            Loc.T("chat_context.local_files"),
             CreateLocalPathsSection(
                 chat,
                 chat.ExtraFiles,
                 isDirectory: false,
-                "Добавить файл...",
-                "Выбрать файл…")));
+                Loc.T("chat_context.add_file_placeholder"),
+                Loc.T("chat_context.browse_file"))));
 
         var exclusionsPanel = new StackPanel { Spacing = 4 };
         exclusionsPanel.Children.Add(CreateContextPathList(
             chat.ExtraExcludePatterns,
-            "Дополнительных исключений нет."));
-        var excludeInput = CreateContextTextBox("Маска или имя, например *.log");
+            Loc.T("chat_context.no_exclusions")));
+        var excludeInput = CreateContextTextBox(Loc.T("chat_context.exclude_placeholder"));
         var excludeStatus = CreateContextStatusText();
-        var addExcludeButton = new Button { Content = "Добавить", FontSize = 11, Padding = new Thickness(8, 3) };
+        var addExcludeButton = new Button { Content = Loc.T("chat_context.add"), FontSize = 11, Padding = new Thickness(8, 3) };
         addExcludeButton.Click += (_, _) =>
             AddLocalExcludePattern(chat, excludeInput.Text, excludeStatus);
         var excludeRow = new Grid
@@ -852,15 +853,15 @@ public class MainWindow : Window
         {
             exclusionsPanel.Children.Add(new TextBlock
             {
-                Text = "Глобальные исключения: " + string.Join(", ", _settings.Agent.ExcludePatterns),
+                Text = Loc.F("chat_context.global_exclusions", string.Join(", ", _settings.Agent.ExcludePatterns)),
                 Foreground = AppTheme.SecondaryForeground,
                 FontSize = 10.5,
                 TextWrapping = TextWrapping.Wrap
             });
         }
 
-        root.Children.Add(CreateContextSection("Дополнительные исключения", exclusionsPanel));
-        root.Children.Add(CreateContextSection("Навыки в этом чате", CreateChatSkillsSection(chat)));
+        root.Children.Add(CreateContextSection(Loc.T("chat_context.exclusions"), exclusionsPanel));
+        root.Children.Add(CreateContextSection(Loc.T("chat_context.skills"), CreateChatSkillsSection(chat)));
 
         var border = new Border
         {
@@ -910,7 +911,7 @@ public class MainWindow : Window
         {
             panel.Children.Add(new TextBlock
             {
-                Text = emptyText ?? "Нет",
+                Text = emptyText ?? Loc.T("chat_context.none"),
                 Foreground = AppTheme.SecondaryForeground,
                 FontSize = 11,
                 TextWrapping = TextWrapping.Wrap
@@ -944,7 +945,7 @@ public class MainWindow : Window
         {
             panel.Children.Add(new TextBlock
             {
-                Text = isDirectory ? "Дополнительных папок нет." : "Дополнительных файлов нет.",
+                Text = isDirectory ? Loc.T("chat_context.no_dirs") : Loc.T("chat_context.no_files"),
                 Foreground = AppTheme.SecondaryForeground,
                 FontSize = 11
             });
@@ -990,7 +991,7 @@ public class MainWindow : Window
 
         var input = CreateContextTextBox(watermark);
         var status = CreateContextStatusText();
-        var addButton = new Button { Content = "Добавить", FontSize = 11, Padding = new Thickness(8, 3) };
+        var addButton = new Button { Content = Loc.T("chat_context.add"), FontSize = 11, Padding = new Thickness(8, 3) };
         addButton.Click += (_, _) =>
         {
             if (isDirectory)
@@ -1036,7 +1037,7 @@ public class MainWindow : Window
         {
             panel.Children.Add(new TextBlock
             {
-                Text = "Навыки не найдены. Добавьте .md файлы в папку навыков (Настройки → Агент и навыки).",
+                Text = Loc.T("chat_context.skills_empty"),
                 Foreground = AppTheme.SecondaryForeground,
                 FontSize = 11,
                 TextWrapping = TextWrapping.Wrap
@@ -1051,7 +1052,7 @@ public class MainWindow : Window
 
         panel.Children.Add(new TextBlock
         {
-            Text = "Отмеченные навыки передаются модели в этом чате.",
+            Text = Loc.T("chat_context.skills_hint"),
             Foreground = AppTheme.SecondaryForeground,
             FontSize = 10.5,
             TextWrapping = TextWrapping.Wrap
@@ -1110,7 +1111,7 @@ public class MainWindow : Window
     {
         if (string.IsNullOrWhiteSpace(rawPath))
         {
-            status.Text = "Укажите путь к папке.";
+            status.Text = Loc.T("chat_context.error.dir_empty");
             return;
         }
 
@@ -1121,13 +1122,13 @@ public class MainWindow : Window
         }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
         {
-            status.Text = "Некорректный путь.";
+            status.Text = Loc.T("chat_context.error.invalid_path");
             return;
         }
 
         if (!Directory.Exists(fullPath))
         {
-            status.Text = "Папка не найдена.";
+            status.Text = Loc.T("chat_context.error.dir_not_found");
             return;
         }
 
@@ -1145,7 +1146,7 @@ public class MainWindow : Window
     {
         if (string.IsNullOrWhiteSpace(rawPath))
         {
-            status.Text = "Укажите путь к файлу.";
+            status.Text = Loc.T("chat_context.error.file_empty");
             return;
         }
 
@@ -1156,13 +1157,13 @@ public class MainWindow : Window
         }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
         {
-            status.Text = "Некорректный путь.";
+            status.Text = Loc.T("chat_context.error.invalid_path");
             return;
         }
 
         if (!File.Exists(fullPath))
         {
-            status.Text = "Файл не найден.";
+            status.Text = Loc.T("chat_context.error.file_not_found");
             return;
         }
 
@@ -1180,7 +1181,7 @@ public class MainWindow : Window
         var pattern = rawPattern?.Trim() ?? "";
         if (pattern.Length == 0)
         {
-            status.Text = "Укажите маску или имя.";
+            status.Text = Loc.T("chat_context.error.pattern_empty");
             return;
         }
 
@@ -1221,14 +1222,14 @@ public class MainWindow : Window
         {
             var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
             {
-                Title = "Выберите папку",
+                Title = Loc.T("chat_context.picker.folder_title"),
                 AllowMultiple = false
             });
             return folders.FirstOrDefault()?.TryGetLocalPath();
         }
         catch (Exception ex)
         {
-            ShowNotice($"Не удалось выбрать папку: {ex.Message}");
+            ShowNotice(Loc.F("chat_context.picker.folder_failed", ex.Message));
             return null;
         }
     }
@@ -1239,7 +1240,7 @@ public class MainWindow : Window
         {
             var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
             {
-                Title = "Выберите файл",
+                Title = Loc.T("chat_context.picker.file_title"),
                 AllowMultiple = false,
                 FileTypeFilter = new List<FilePickerFileType> { FilePickerFileTypes.All }
             });
@@ -1247,7 +1248,7 @@ public class MainWindow : Window
         }
         catch (Exception ex)
         {
-            ShowNotice($"Не удалось выбрать файл: {ex.Message}");
+            ShowNotice(Loc.F("chat_context.picker.file_failed", ex.Message));
             return null;
         }
     }
@@ -1258,12 +1259,12 @@ public class MainWindow : Window
         {
             var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
             {
-                Title = "Прикрепить файлы",
+                Title = Loc.T("main.attach.picker_title"),
                 AllowMultiple = true,
                 FileTypeFilter = new List<FilePickerFileType>
                 {
-                    new("Изображения") { Patterns = AttachmentService.ImagePatterns.ToList() },
-                    new("Текстовые файлы и код") { Patterns = AttachmentService.TextPatterns.ToList() },
+                    new(Loc.T("main.attach.filter_images")) { Patterns = AttachmentService.ImagePatterns.ToList() },
+                    new(Loc.T("main.attach.filter_text")) { Patterns = AttachmentService.TextPatterns.ToList() },
                     FilePickerFileTypes.All
                 }
             });
@@ -1273,7 +1274,7 @@ public class MainWindow : Window
         }
         catch (Exception ex)
         {
-            ShowNotice($"Не удалось открыть выбор файлов: {ex.Message}");
+            ShowNotice(Loc.F("main.attach.picker_failed", ex.Message));
         }
     }
 
@@ -1307,7 +1308,7 @@ public class MainWindow : Window
         }
         catch (Exception ex)
         {
-            ShowNotice($"Не удалось вставить данные из буфера обмена: {ex.Message}");
+            ShowNotice(Loc.F("main.clipboard.paste_failed", ex.Message));
         }
     }
 
@@ -1351,7 +1352,7 @@ public class MainWindow : Window
         {
             if (_pendingAttachments.Count >= AttachmentService.MaxAttachments)
             {
-                errors.Add($"Можно прикрепить не более {AttachmentService.MaxAttachments} файлов.");
+                errors.Add(Loc.F("main.attach.max_files", AttachmentService.MaxAttachments));
                 break;
             }
 
@@ -1370,7 +1371,7 @@ public class MainWindow : Window
     {
         if (_pendingAttachments.Count >= AttachmentService.MaxAttachments)
         {
-            ShowNotice($"Можно прикрепить не более {AttachmentService.MaxAttachments} файлов.");
+            ShowNotice(Loc.F("main.attach.max_files", AttachmentService.MaxAttachments));
             return;
         }
 
@@ -1454,7 +1455,7 @@ public class MainWindow : Window
         }
         catch (Exception ex)
         {
-            ShowNotice($"Не удалось добавить файлы: {ex.Message}");
+            ShowNotice(Loc.F("main.attach.add_failed", ex.Message));
         }
     }
 
@@ -1507,9 +1508,7 @@ public class MainWindow : Window
             var activeProfile = _settings.Llm.GetActiveProfile();
             if (activeProfile is not null && !activeProfile.SupportsVision)
             {
-                ShowNotice(
-                    "Выбранная модель не поддерживает изображения (Vision). Включите «Поддерживает изображения (Vision)» " +
-                    "в Настройках → API и модели или уберите изображения.");
+                ShowNotice(Loc.T("main.vision_unsupported"));
                 return;
             }
         }
@@ -1593,7 +1592,7 @@ public class MainWindow : Window
                 {
                     AppendErrorBubble(ex is ChatTransportException
                         ? ex.Message
-                        : $"Ошибка запроса: {ex.Message}");
+                        : Loc.F("main.request_error", ex.Message));
                 }
             }
         }
@@ -1786,7 +1785,7 @@ public class MainWindow : Window
                     }
 
                     assistantMessage.FinalContent = "";
-                    ShowNotice("Модель не вернула итоговый ответ после выполнения инструментов.");
+                    ShowNotice(Loc.T("main.empty_final_notice"));
                     break;
                 }
 
@@ -1989,7 +1988,7 @@ public class MainWindow : Window
             assistantMessage.ToolSteps.Add(step);
 
             var panel = new ToolStepPanel(step);
-            panel.SetRunning($"Подготавливает {call.Name}...");
+            panel.SetRunning(Loc.F("main.tool.preparing", call.Name));
             view.BlocksPanel.Children.Add(panel);
             items.Add(new ReadOnlyToolBatchItem
             {
@@ -2021,7 +2020,7 @@ public class MainWindow : Window
             catch (Exception ex)
             {
                 item.Failed = true;
-                item.Error = ex is AgentToolException ? ex.Message : $"Ошибка инструмента: {ex.Message}";
+                item.Error = ex is AgentToolException ? ex.Message : Loc.F("main.tool.error", ex.Message);
             }
         }
 
@@ -2041,7 +2040,7 @@ public class MainWindow : Window
                 catch (Exception ex)
                 {
                     item.Failed = true;
-                    item.Error = ex is AgentToolException ? ex.Message : $"Ошибка инструмента: {ex.Message}";
+                    item.Error = ex is AgentToolException ? ex.Message : Loc.F("main.tool.error", ex.Message);
                 }
             }).ToList();
 
@@ -2055,20 +2054,20 @@ public class MainWindow : Window
             if (item.Prepared is null)
             {
                 step.Status = AgentToolStatus.Failed;
-                step.Result = item.Error ?? "Ошибка подготовки инструмента.";
-                step.Summary = $"Ошибка: {item.Call.Name}";
+                step.Result = item.Error ?? Loc.T("main.tool.prepare_error");
+                step.Summary = Loc.F("main.tool.summary_error", item.Call.Name);
             }
             else if (item.Cancelled)
             {
                 step.Status = AgentToolStatus.Cancelled;
-                step.Result = "Действие отменено.";
-                step.Summary = "Отменено";
+                step.Result = Loc.T("main.tool.cancelled_result");
+                step.Summary = Loc.T("main.tool.cancelled_summary");
             }
             else if (item.Failed)
             {
                 step.Status = AgentToolStatus.Failed;
-                step.Result = item.Error ?? "Ошибка инструмента.";
-                step.Summary = $"Ошибка: {item.Call.Name}";
+                step.Result = item.Error ?? Loc.T("main.tool.error_generic");
+                step.Summary = Loc.F("main.tool.summary_error", item.Call.Name);
             }
             else
             {
@@ -2132,7 +2131,7 @@ public class MainWindow : Window
         }
 
         var panel = new ToolStepPanel(step);
-        panel.SetRunning($"Подготавливает {call.Name}...");
+        panel.SetRunning(Loc.F("main.tool.preparing", call.Name));
         view.BlocksPanel.Children.Add(panel);
         _scroll.ScrollToEnd();
 
@@ -2163,8 +2162,8 @@ public class MainWindow : Window
                 if (!approved)
                 {
                     step.Status = AgentToolStatus.Rejected;
-                    step.Result = "Пользователь отклонил выполнение действия. Продолжай с учётом отказа.";
-                    step.Summary = $"Отклонено: {prepared.CompletedText}";
+                    step.Result = Loc.T("main.tool.rejected_result");
+                    step.Summary = Loc.F("main.tool.rejected_summary", prepared.CompletedText);
                     panel.ApplyStep(step);
                     return;
                 }
@@ -2181,18 +2180,18 @@ public class MainWindow : Window
         {
             step.Status = AgentToolStatus.Cancelled;
             if (string.IsNullOrWhiteSpace(step.Result))
-                step.Result = "Действие отменено.";
+                step.Result = Loc.T("main.tool.cancelled_result");
             if (string.IsNullOrWhiteSpace(step.Summary))
-                step.Summary = "Отменено";
+                step.Summary = Loc.T("main.tool.cancelled_summary");
             panel.ApplyStep(step);
             throw;
         }
         catch (Exception ex)
         {
-            var error = ex is AgentToolException ? ex.Message : $"Ошибка инструмента: {ex.Message}";
+            var error = ex is AgentToolException ? ex.Message : Loc.F("main.tool.error", ex.Message);
             step.Status = AgentToolStatus.Failed;
             step.Result = error;
-            step.Summary = $"Ошибка: {call.Name}";
+            step.Summary = Loc.F("main.tool.summary_error", call.Name);
             panel.ApplyStep(step);
         }
         finally
@@ -2212,9 +2211,9 @@ public class MainWindow : Window
 
             step.Status = AgentToolStatus.Cancelled;
             if (string.IsNullOrWhiteSpace(step.Result))
-                step.Result = "Действие было прервано.";
+                step.Result = Loc.T("main.tool.interrupted_result");
             if (string.IsNullOrWhiteSpace(step.Summary))
-                step.Summary = "Прервано";
+                step.Summary = Loc.T("main.tool.interrupted_summary");
 
             var panel = view.BlocksPanel?.Children
                 .OfType<ToolStepPanel>()
@@ -2272,7 +2271,7 @@ public class MainWindow : Window
         string text,
         IReadOnlyList<Attachment> attachments)
     {
-        if (chat.Title != DefaultChatTitle) return;
+        if (!IsDefaultChatTitle(chat.Title)) return;
 
         var titleSource = text;
         if (string.IsNullOrWhiteSpace(titleSource) && attachments.Count > 0)
@@ -2606,7 +2605,7 @@ public class MainWindow : Window
                 {
                     step.Status = AgentToolStatus.Cancelled;
                     if (string.IsNullOrWhiteSpace(step.Result))
-                        step.Result = "Действие было прервано.";
+                        step.Result = Loc.T("main.tool.interrupted_result");
                 }
 
                 var panel = new ToolStepPanel(step);
@@ -2684,16 +2683,16 @@ public class MainWindow : Window
         var items = new List<MenuItem>();
         if (message.Role == MessageRole.User)
         {
-            var editItem = new MenuItem { Header = "Редактировать" };
+            var editItem = new MenuItem { Header = Loc.T("main.menu.edit") };
             editItem.Click += (_, _) => BeginEditMessage(view);
             items.Add(editItem);
         }
 
-        var branchItem = new MenuItem { Header = "Создать ветку" };
+        var branchItem = new MenuItem { Header = Loc.T("main.menu.branch") };
         branchItem.Click += (_, _) => CreateBranchFromMessage(message);
         items.Add(branchItem);
 
-        var deleteItem = new MenuItem { Header = "Удалить" };
+        var deleteItem = new MenuItem { Header = Loc.T("main.menu.delete") };
         deleteItem.Click += (_, _) => DeleteMessageFromChat(message);
         items.Add(deleteItem);
 
@@ -2750,7 +2749,7 @@ public class MainWindow : Window
 
         var saveButton = new Button
         {
-            Content = "Сохранить",
+            Content = Loc.T("main.edit.save"),
             FontSize = 12,
             Padding = new Thickness(8, 4)
         };
@@ -2759,7 +2758,7 @@ public class MainWindow : Window
 
         var saveAndSendButton = new Button
         {
-            Content = "Сохранить и отправить",
+            Content = Loc.T("main.edit.save_and_send"),
             FontSize = 12,
             Padding = new Thickness(8, 4)
         };
@@ -2768,7 +2767,7 @@ public class MainWindow : Window
 
         var cancelButton = new Button
         {
-            Content = "Отмена",
+            Content = Loc.T("main.edit.cancel"),
             FontSize = 12,
             Padding = new Thickness(8, 4)
         };
@@ -2848,7 +2847,7 @@ public class MainWindow : Window
         text = view.Editor?.Text ?? "";
         if (string.IsNullOrWhiteSpace(text) && view.Message.Attachments.Count == 0)
         {
-            ShowNotice("Текст сообщения не может быть пустым.");
+            ShowNotice(Loc.T("main.error.empty_message"));
             return false;
         }
 
@@ -2949,7 +2948,7 @@ public class MainWindow : Window
         }
         catch (Exception ex)
         {
-            ShowNotice($"Не удалось создать ветку: {ex.Message}");
+            ShowNotice(Loc.F("main.error.branch_failed", ex.Message));
             return;
         }
 
@@ -2968,7 +2967,7 @@ public class MainWindow : Window
         if (normalized.Length == 0)
             normalized = DefaultChatTitle;
 
-        var title = $"Ветка: {normalized}";
+        var title = Loc.F("main.branch_title", normalized);
         return title.Length <= MaxChatTitleLength
             ? title
             : $"{title[..MaxChatTitleLength]}…";

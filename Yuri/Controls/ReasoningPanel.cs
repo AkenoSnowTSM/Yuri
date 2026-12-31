@@ -10,14 +10,15 @@ using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Yuri.Controls.Markdown;
+using Yuri.Localization;
 using Yuri.Styles;
 
 namespace Yuri.Controls;
 
 public sealed class ReasoningPanel : StackPanel
 {
-    private const string StreamingTitle = "Размышляет...";
-    private const string CompletedTitle = "Рассуждения";
+    private static string StreamingTitle => Loc.T("reasoning.streaming");
+    private static string CompletedTitle => Loc.T("reasoning.completed");
     private const string CollapsedGlyph = "▸";
     private const string ExpandedGlyph = "▾";
 
@@ -182,7 +183,7 @@ public sealed class ReasoningPanel : StackPanel
         var title = _isStreaming
             ? StreamingTitle
             : _duration is TimeSpan duration
-                ? string.Format(CultureInfo.InvariantCulture, "{0} ({1:0.0} сек)", CompletedTitle, duration.TotalSeconds)
+                ? Loc.F("reasoning.completed_seconds", CompletedTitle, duration.TotalSeconds)
                 : CompletedTitle;
 
         _headerText.Text = $"{glyph} {title}";

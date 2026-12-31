@@ -4,6 +4,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using Yuri.Localization;
 using Yuri.Models;
 using Yuri.Models.Settings;
 
@@ -132,7 +133,7 @@ internal static class LegacyDataMigrator
             var chat = new ChatSession
             {
                 Id = id,
-                Title = string.IsNullOrWhiteSpace(GetString(row, 1)) ? "Новый чат" : GetString(row, 1),
+                Title = string.IsNullOrWhiteSpace(GetString(row, 1)) ? Loc.T("chat.default_title") : GetString(row, 1),
                 IsPinned = GetLong(row, 2) != 0,
                 CreatedAt = createdAt
             };

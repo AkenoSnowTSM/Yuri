@@ -8,6 +8,7 @@ using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Yuri.Localization;
 using Yuri.Models;
 
 namespace Yuri.Services;
@@ -26,25 +27,25 @@ public sealed class RouterAiModelsService
     {
         var trimmedModelId = modelId.Trim().Trim('/');
         if (string.IsNullOrEmpty(trimmedModelId))
-            return new EndpointsResult { Error = "Укажите Model ID." };
+            return new EndpointsResult { Error = Loc.T("router.error.model_id_required") };
 
         var slashIndex = trimmedModelId.IndexOf('/');
         if (slashIndex <= 0 || slashIndex == trimmedModelId.Length - 1)
         {
             return new EndpointsResult
             {
-                Error = "Автозагрузка провайдеров доступна только для RouterAI-моделей в формате author/model."
+                Error = Loc.T("router.error.model_format")
             };
         }
 
         if (!TryBuildUri(baseUrl, $"models/{trimmedModelId}/endpoints", out var uri))
-            return new EndpointsResult { Error = "Некорректный Base URL." };
+            return new EndpointsResult { Error = Loc.T("router.error.invalid_base_url") };
 
         try
         {
             using var response = await Http.GetAsync(uri, ct).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
-                return new EndpointsResult { Error = $"Сервер вернул {(int)response.StatusCode}." };
+                return new EndpointsResult { Error = Loc.F("router.error.server_status", (int)response.StatusCode) };
 
             var json = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
             using var document = JsonDocument.Parse(json);
@@ -57,7 +58,7 @@ public sealed class RouterAiModelsService
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException or UriFormatException)
         {
-            return new EndpointsResult { Error = $"Не удалось загрузить провайдеров: {ex.Message}" };
+            return new EndpointsResult { Error = Loc.F("router.error.load_providers_failed", ex.Message) };
         }
     }
 
@@ -67,10 +68,10 @@ public sealed class RouterAiModelsService
         CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(apiKey))
-            return (false, "API-ключ не задан.");
+            return (false, Loc.T("router.error.api_key_missing"));
 
         if (!TryBuildUri(baseUrl, "models", out var uri))
-            return (false, "Некорректный Base URL.");
+            return (false, Loc.T("router.error.invalid_base_url"));
 
         try
         {
@@ -79,15 +80,15 @@ public sealed class RouterAiModelsService
             using var response = await Http.SendAsync(request, ct).ConfigureAwait(false);
 
             if (response.IsSuccessStatusCode)
-                return (true, "Ключ принят сервером.");
+                return (true, Loc.T("router.status.key_accepted"));
 
             return response.StatusCode switch
             {
-                HttpStatusCode.Unauthorized => (false, "401: неверный API-ключ."),
-                HttpStatusCode.Forbidden => (false, "403: доступ запрещён."),
-                HttpStatusCode.PaymentRequired => (false, "402: недостаточно средств на балансе."),
-                HttpStatusCode.TooManyRequests => (false, "429: превышен rate limit."),
-                _ => (false, $"Сервер вернул {(int)response.StatusCode}.")
+                HttpStatusCode.Unauthorized => (false, Loc.T("router.error.unauthorized")),
+                HttpStatusCode.Forbidden => (false, Loc.T("router.error.forbidden")),
+                HttpStatusCode.PaymentRequired => (false, Loc.T("router.error.payment_required")),
+                HttpStatusCode.TooManyRequests => (false, Loc.T("router.error.rate_limit")),
+                _ => (false, Loc.F("router.error.server_status", (int)response.StatusCode))
             };
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -96,7 +97,7 @@ public sealed class RouterAiModelsService
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
         {
-            return (false, $"Ошибка сети: {ex.Message}");
+            return (false, Loc.F("router.error.network", ex.Message));
         }
     }
 

@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using Yuri.Localization;
 using Yuri.Models;
 using Yuri.Models.Settings;
 
@@ -19,6 +20,7 @@ public sealed class SettingsStore
     public AppSettings Load()
     {
         AppSettings? settings = null;
+        var loadedFromFile = false;
 
         try
         {
@@ -26,12 +28,18 @@ public sealed class SettingsStore
             {
                 var json = File.ReadAllText(_path);
                 settings = JsonSerializer.Deserialize<AppSettings>(json, JsonStorage.Options);
+                loadedFromFile = settings is not null;
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
             settings = null;
         }
+
+        // Existing settings without a language field keep the legacy Russian UI;
+        // fresh installations default to English.
+        if (loadedFromFile && string.IsNullOrWhiteSpace(settings!.Language))
+            settings.Language = AppSettings.RussianLanguage;
 
         settings ??= new AppSettings();
         Normalize(settings);
@@ -48,6 +56,7 @@ public sealed class SettingsStore
 
     public static void Normalize(AppSettings settings)
     {
+        settings.Language = Loc.NormalizeCode(settings.Language);
         settings.Llm ??= new LlmSettings();
         settings.Llm.Models ??= new();
 

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
+using Yuri.Localization;
 using Yuri.Models;
 using Yuri.Models.Settings;
 
@@ -481,32 +482,32 @@ public static class AgentPolicy
     {
         return toolName switch
         {
-            AgentToolNames.ListFiles => "Просмотр файлов",
-            AgentToolNames.ReadFile => "Чтение файла",
-            AgentToolNames.SearchText => "Поиск по тексту",
-            AgentToolNames.ReadSkill => "Загрузка навыка",
-            AgentToolNames.WriteFile => "Создание/перезапись файла",
-            AgentToolNames.EditFile => "Редактирование файла",
-            AgentToolNames.DeleteFile => "Удаление файла",
-            AgentToolNames.GetFileInfo => "Сведения о файле",
-            AgentToolNames.CreateDirectory => "Создание папки",
-            AgentToolNames.CopyFile => "Копирование файла",
-            AgentToolNames.MoveFile => "Перемещение/переименование",
-            AgentToolNames.BatchCreateDirectories => "Пакетное создание папок",
-            AgentToolNames.BatchCopyFiles => "Пакетное копирование файлов",
-            AgentToolNames.BatchMoveFiles => "Пакетное перемещение файлов",
-            AgentToolNames.BatchDeleteFiles => "Пакетное удаление файлов",
-            AgentToolNames.ListArchive => "Просмотр архива",
-            AgentToolNames.ExtractArchive => "Распаковка архива",
-            AgentToolNames.BatchExtractArchive => "Пакетная распаковка архивов",
-            AgentToolNames.CreateArchive => "Создание архива",
-            AgentToolNames.ReadImage => "Просмотр изображения",
-            AgentToolNames.FindFiles => "Поиск файлов",
-            AgentToolNames.RunCommand => "Выполнение команды",
-            AgentToolNames.FetchUrl => "Загрузка веб-страницы",
-            AgentToolNames.WebSearch => "Поиск в интернете",
-            AgentToolNames.ReadClipboard => "Чтение буфера обмена",
-            AgentToolNames.WriteClipboard => "Запись в буфер обмена",
+            AgentToolNames.ListFiles => Loc.T("tool.title.list_files"),
+            AgentToolNames.ReadFile => Loc.T("tool.title.read_file"),
+            AgentToolNames.SearchText => Loc.T("tool.title.search_text"),
+            AgentToolNames.ReadSkill => Loc.T("tool.title.read_skill"),
+            AgentToolNames.WriteFile => Loc.T("tool.title.write_file"),
+            AgentToolNames.EditFile => Loc.T("tool.title.edit_file"),
+            AgentToolNames.DeleteFile => Loc.T("tool.title.delete_file"),
+            AgentToolNames.GetFileInfo => Loc.T("tool.title.get_file_info"),
+            AgentToolNames.CreateDirectory => Loc.T("tool.title.create_directory"),
+            AgentToolNames.CopyFile => Loc.T("tool.title.copy_file"),
+            AgentToolNames.MoveFile => Loc.T("tool.title.move_file"),
+            AgentToolNames.BatchCreateDirectories => Loc.T("tool.title.batch_create_directories"),
+            AgentToolNames.BatchCopyFiles => Loc.T("tool.title.batch_copy_files"),
+            AgentToolNames.BatchMoveFiles => Loc.T("tool.title.batch_move_files"),
+            AgentToolNames.BatchDeleteFiles => Loc.T("tool.title.batch_delete_files"),
+            AgentToolNames.ListArchive => Loc.T("tool.title.list_archive"),
+            AgentToolNames.ExtractArchive => Loc.T("tool.title.extract_archive"),
+            AgentToolNames.BatchExtractArchive => Loc.T("tool.title.batch_extract_archive"),
+            AgentToolNames.CreateArchive => Loc.T("tool.title.create_archive"),
+            AgentToolNames.ReadImage => Loc.T("tool.title.read_image"),
+            AgentToolNames.FindFiles => Loc.T("tool.title.find_files"),
+            AgentToolNames.RunCommand => Loc.T("tool.title.run_command"),
+            AgentToolNames.FetchUrl => Loc.T("tool.title.fetch_url"),
+            AgentToolNames.WebSearch => Loc.T("tool.title.web_search"),
+            AgentToolNames.ReadClipboard => Loc.T("tool.title.read_clipboard"),
+            AgentToolNames.WriteClipboard => Loc.T("tool.title.write_clipboard"),
             _ => toolName
         };
     }

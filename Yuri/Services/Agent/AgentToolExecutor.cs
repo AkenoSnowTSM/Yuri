@@ -15,6 +15,7 @@ using SharpCompress.Archives;
 using SharpCompress.Archives.SevenZip;
 using SharpCompress.Common;
 using SharpCompress.Readers;
+using Yuri.Localization;
 using Yuri.Models;
 using Yuri.Models.Settings;
 using Yuri.Storage;
@@ -64,7 +65,7 @@ internal sealed class OpenedArchive : IDisposable
             return OpenSevenZip(archivePath);
         if (IsZipPath(archivePath))
             return OpenZip(archivePath);
-        throw new AgentToolException("Поддерживаются только .zip и .7z архивы.");
+        throw new AgentToolException(Loc.T("exec.1"));
     }
 
     private static OpenedArchive OpenZip(string archivePath)
@@ -110,7 +111,7 @@ internal sealed class OpenedArchive : IDisposable
                 var name = entry.Key ?? "";
                 var isDirectory = entry.IsDirectory || IsDirectoryName(name);
                 if (entry.IsEncrypted)
-                    throw new AgentToolException("Зашифрованные .7z архивы не поддерживаются.");
+                    throw new AgentToolException(Loc.T("exec.2"));
 
                 archiveEntries.Add(entry);
                 entries.Add(new ArchiveEntryInfo
@@ -149,7 +150,7 @@ internal sealed class OpenedArchive : IDisposable
                 : entry.OpenEntryStream();
         }
 
-        throw new AgentToolException("Архив не открыт.");
+        throw new AgentToolException(Loc.T("exec.3"));
     }
 
     private ZipArchiveEntry ResolveZipEntry(int index, string expectedName)
@@ -171,7 +172,7 @@ internal sealed class OpenedArchive : IDisposable
             if (found is not null) return found;
         }
 
-        throw new AgentToolException("Структура архива изменилась во время распаковки.");
+        throw new AgentToolException(Loc.T("exec.4"));
     }
 
     private IArchiveEntry ResolveSevenZipEntry(int index, string expectedName)
@@ -193,7 +194,7 @@ internal sealed class OpenedArchive : IDisposable
             if (found is not null) return found;
         }
 
-        throw new AgentToolException("Структура архива изменилась во время распаковки.");
+        throw new AgentToolException(Loc.T("exec.4"));
     }
 
     public static bool IsSupportedArchiveExtension(string path) =>
@@ -445,7 +446,7 @@ public sealed partial class AgentToolExecutor
             AgentToolNames.WebSearch => PrepareWebSearch(args),
             AgentToolNames.ReadClipboard => PrepareReadClipboard(),
             AgentToolNames.WriteClipboard => PrepareWriteClipboard(args),
-            _ => throw new AgentToolException($"Неизвестный инструмент: {toolName}.")
+            _ => throw new AgentToolException(Loc.F("exec.5", toolName))
         };
     }
 
@@ -481,7 +482,7 @@ public sealed partial class AgentToolExecutor
             AgentToolNames.WebSearch => ExecuteWebSearchAsync(prepared, ct).GetAwaiter().GetResult(),
             AgentToolNames.ReadClipboard => ExecuteReadClipboard(),
             AgentToolNames.WriteClipboard => ExecuteWriteClipboard(prepared),
-            _ => throw new AgentToolException($"Неизвестный инструмент: {prepared.ToolName}.")
+            _ => throw new AgentToolException(Loc.F("exec.5", prepared.ToolName))
         };
 
         return Truncate(result, MaxToolResultChars);
@@ -495,7 +496,7 @@ public sealed partial class AgentToolExecutor
             : ResolvePath(rawPath);
 
         if (!Directory.Exists(target) && !File.Exists(target))
-            throw new AgentToolException($"Путь не найден: {target}");
+            throw new AgentToolException(Loc.F("exec.6", target));
 
         var isFile = File.Exists(target);
         EnsureAllowed(target, isFile);
@@ -509,9 +510,9 @@ public sealed partial class AgentToolExecutor
             TargetPath = target,
             ResolvedPath = target,
             Recursive = recursive,
-            RunningText = $"Просматривает {fileName}...",
-            CompletedText = isFile ? $"Просмотрен файл {fileName}" : $"Просмотрен список: {fileName}",
-            PreviewText = $"Путь: {display}\nРекурсивно: {(recursive ? "да" : "нет")}"
+            RunningText = Loc.F("exec.7", fileName),
+            CompletedText = isFile ? Loc.F("exec.8", fileName) : Loc.F("exec.9", fileName),
+            PreviewText = Loc.F("exec.10", display, (recursive ? Loc.T("exec.391") : Loc.T("exec.392")))
         };
     }
 
@@ -520,7 +521,7 @@ public sealed partial class AgentToolExecutor
         var rawPath = GetRequiredString(args, "path");
         var target = ResolvePath(rawPath);
         if (!File.Exists(target))
-            throw new AgentToolException($"Файл не найден: {target}");
+            throw new AgentToolException(Loc.F("exec.11", target));
 
         EnsureAllowed(target, isFile: true);
         EnsureTextFileAccessible(target);
@@ -528,13 +529,13 @@ public sealed partial class AgentToolExecutor
         var start = GetOptionalInt(args, "start_line", "startLine", "start");
         var end = GetOptionalInt(args, "end_line", "endLine", "end");
         if (start is int startValue && startValue < 1)
-            throw new AgentToolException("start_line должен быть больше или равен 1.");
+            throw new AgentToolException(Loc.T("exec.12"));
         if (start is int s && end is int e && e < s)
-            throw new AgentToolException("end_line не может быть меньше start_line.");
+            throw new AgentToolException(Loc.T("exec.13"));
 
         var fileName = Path.GetFileName(target);
         var rangeText = start is int from
-            ? end is int to ? $" (строки {from}–{to})" : $" (с строки {from})"
+            ? end is int to ? Loc.F("exec.14", from, to) : Loc.F("exec.15", from)
             : "";
 
         return new AgentPreparedCall
@@ -544,9 +545,9 @@ public sealed partial class AgentToolExecutor
             ResolvedPath = target,
             StartLine = start,
             EndLine = end,
-            RunningText = $"Читает {fileName}{rangeText}...",
-            CompletedText = $"Прочитан {fileName}{rangeText}",
-            PreviewText = $"Файл: {target}" + (rangeText.Length > 0 ? $"\nДиапазон:{rangeText}" : "")
+            RunningText = Loc.F("exec.16", fileName, rangeText),
+            CompletedText = Loc.F("exec.17", fileName, rangeText),
+            PreviewText = Loc.F("exec.18", target) + (rangeText.Length > 0 ? Loc.F("exec.19", rangeText) : "")
         };
     }
 
@@ -554,7 +555,7 @@ public sealed partial class AgentToolExecutor
     {
         var query = GetRequiredString(args, "query");
         if (string.IsNullOrEmpty(query))
-            throw new AgentToolException("Параметр query не может быть пустым.");
+            throw new AgentToolException(Loc.T("exec.20"));
 
         var rawPath = GetOptionalString(args, "path");
         var target = string.IsNullOrWhiteSpace(rawPath)
@@ -563,7 +564,7 @@ public sealed partial class AgentToolExecutor
 
         EnsureAllowedLocation(target);
         if (!File.Exists(target) && !Directory.Exists(target))
-            throw new AgentToolException($"Путь не найден: {target}");
+            throw new AgentToolException(Loc.F("exec.6", target));
 
         EnsureAllowed(target, File.Exists(target));
 
@@ -580,8 +581,8 @@ public sealed partial class AgentToolExecutor
         var shortQuery = query.Length > 40 ? query[..39] + "…" : query;
         var targetLabel = Path.GetFileName(Path.TrimEndingDirectorySeparator(target));
         if (string.IsNullOrEmpty(targetLabel)) targetLabel = GetDisplayPath(target);
-        var globText = string.IsNullOrWhiteSpace(glob) ? "" : $", маска {glob}";
-        var modeText = useRegex ? ", регулярное выражение" : "";
+        var globText = string.IsNullOrWhiteSpace(glob) ? "" : Loc.F("exec.21", glob);
+        var modeText = useRegex ? Loc.T("exec.22") : "";
 
         return new AgentPreparedCall
         {
@@ -594,11 +595,11 @@ public sealed partial class AgentToolExecutor
             UseRegex = useRegex,
             ContextLines = context,
             MaxResults = maxResults ?? 100,
-            RunningText = $"Ищет «{shortQuery}» в {targetLabel}...",
-            CompletedText = $"Поиск «{shortQuery}» в {targetLabel}",
-            PreviewText = $"Путь: {GetDisplayPath(target)}\nЗапрос: {query}{globText}{modeText}\n" +
-                          $"Учитывать регистр: {(caseSensitive ? "да" : "нет")}\n" +
-                          $"Строк контекста: {context}\nМаксимум совпадений: {maxResults}"
+            RunningText = Loc.F("exec.23", shortQuery, targetLabel),
+            CompletedText = Loc.F("exec.24", shortQuery, targetLabel),
+            PreviewText = Loc.F("exec.25", GetDisplayPath(target), query, globText, modeText) +
+                          Loc.F("exec.26", (caseSensitive ? Loc.T("exec.391") : Loc.T("exec.392"))) +
+                          Loc.F("exec.27", context, maxResults)
         };
     }
 
@@ -612,8 +613,8 @@ public sealed partial class AgentToolExecutor
         if (!Directory.Exists(target))
         {
             throw new AgentToolException(File.Exists(target)
-                ? $"find_files ищет только в директориях, а указан файл: {target}"
-                : $"Директория не найдена: {target}");
+                ? Loc.F("exec.28", target)
+                : Loc.F("exec.29", target));
         }
 
         EnsureAllowed(target, isFile: false);
@@ -625,7 +626,7 @@ public sealed partial class AgentToolExecutor
             "" or "all" or "any" => "all",
             "file" or "files" => "files",
             "dir" or "dirs" or "directory" or "directories" or "folder" or "folders" => "directories",
-            _ => throw new AgentToolException("Параметр kind должен быть all, files или directories.")
+            _ => throw new AgentToolException(Loc.T("exec.30"))
         };
         var maxResults = GetOptionalInt(args, "max_results", "maxResults", "limit");
         maxResults = maxResults is int value ? Math.Clamp(value, 1, 500) : 100;
@@ -634,9 +635,9 @@ public sealed partial class AgentToolExecutor
         if (string.IsNullOrEmpty(rootName)) rootName = GetDisplayPath(target);
         var kindLabel = findKind switch
         {
-            "files" => "файлы",
-            "directories" => "папки",
-            _ => "файлы и папки"
+            "files" => Loc.T("exec.31"),
+            "directories" => Loc.T("exec.32"),
+            _ => Loc.T("exec.33")
         };
 
         return new AgentPreparedCall
@@ -647,10 +648,10 @@ public sealed partial class AgentToolExecutor
             Query = pattern,
             FindKind = findKind,
             MaxResults = maxResults ?? 100,
-            RunningText = $"Ищет {kindLabel} по маске «{pattern}» в {rootName}...",
-            CompletedText = $"Поиск {kindLabel} «{pattern}» в {rootName}",
-            PreviewText = $"Путь: {GetDisplayPath(target)}\nМаска: {pattern}\nТип: {kindLabel}\n" +
-                          $"Максимум результатов: {maxResults}"
+            RunningText = Loc.F("exec.34", kindLabel, pattern, rootName),
+            CompletedText = Loc.F("exec.35", kindLabel, pattern, rootName),
+            PreviewText = Loc.F("exec.36", GetDisplayPath(target), pattern, kindLabel) +
+                          Loc.F("exec.37", maxResults)
         };
     }
 
@@ -658,7 +659,7 @@ public sealed partial class AgentToolExecutor
     {
         var command = GetRequiredString(args, "command", "cmd").Trim();
         if (command.Length == 0)
-            throw new AgentToolException("Параметр command не может быть пустым.");
+            throw new AgentToolException(Loc.T("exec.38"));
 
         var rawDirectory = GetOptionalString(
             args,
@@ -673,13 +674,13 @@ public sealed partial class AgentToolExecutor
             : ResolvePath(rawDirectory);
         EnsureAllowedLocation(workingDirectory);
         if (File.Exists(workingDirectory))
-            throw new AgentToolException($"Рабочая директория указывает на файл: {workingDirectory}");
+            throw new AgentToolException(Loc.F("exec.39", workingDirectory));
         if (!Directory.Exists(workingDirectory))
-            throw new AgentToolException($"Рабочая директория не найдена: {workingDirectory}");
+            throw new AgentToolException(Loc.F("exec.40", workingDirectory));
 
         EnsureAllowed(workingDirectory, isFile: false);
         var displayDirectory = GetDisplayPath(workingDirectory);
-        var previewCommand = command.Length > 4000 ? command[..4000] + "\n… (команда сокращена)" : command;
+        var previewCommand = command.Length > 4000 ? command[..4000] + Loc.T("exec.41") : command;
 
         return new AgentPreparedCall
         {
@@ -687,10 +688,10 @@ public sealed partial class AgentToolExecutor
             TargetPath = workingDirectory,
             ResolvedPath = workingDirectory,
             Command = command,
-            RunningText = "Выполняет команду...",
-            CompletedText = "Команда выполнена",
-            PreviewText = $"Команда:\n{previewCommand}\n\nРабочая директория: {displayDirectory}\n" +
-                          $"Таймаут: {CommandTimeoutSeconds} сек."
+            RunningText = Loc.T("exec.42"),
+            CompletedText = Loc.T("exec.43"),
+            PreviewText = Loc.F("exec.44", previewCommand, displayDirectory) +
+                          Loc.F("exec.45", CommandTimeoutSeconds)
         };
     }
 
@@ -700,7 +701,7 @@ public sealed partial class AgentToolExecutor
         if (!Uri.TryCreate(rawUrl, UriKind.Absolute, out var uri)
             || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps))
         {
-            throw new AgentToolException("Параметр url должен быть абсолютным http:// или https:// адресом.");
+            throw new AgentToolException(Loc.T("exec.46"));
         }
 
         var maxChars = GetOptionalInt(args, "max_chars", "maxChars", "max_length", "maxLength");
@@ -714,9 +715,9 @@ public sealed partial class AgentToolExecutor
             ResolvedPath = uri.ToString(),
             Url = uri.ToString(),
             MaxChars = maxChars ?? 12000,
-            RunningText = $"Загружает {host}...",
-            CompletedText = $"Загружена страница {host}",
-            PreviewText = $"URL: {uri}\nЛимит текста: {maxChars} символов"
+            RunningText = Loc.F("exec.47", host),
+            CompletedText = Loc.F("exec.48", host),
+            PreviewText = Loc.F("exec.49", uri, maxChars)
         };
     }
 
@@ -724,7 +725,7 @@ public sealed partial class AgentToolExecutor
     {
         var query = GetRequiredString(args, "query", "q").Trim();
         if (query.Length == 0)
-            throw new AgentToolException("Параметр query не может быть пустым.");
+            throw new AgentToolException(Loc.T("exec.20"));
 
         var maxResults = GetOptionalInt(args, "max_results", "maxResults", "limit");
         maxResults = maxResults is int value ? Math.Clamp(value, 1, 8) : 6;
@@ -737,9 +738,9 @@ public sealed partial class AgentToolExecutor
             ResolvedPath = null,
             Query = query,
             MaxResults = maxResults ?? 6,
-            RunningText = $"Ищет в интернете «{shortQuery}»...",
-            CompletedText = $"Поиск в интернете «{shortQuery}»",
-            PreviewText = $"Запрос: {query}\nПровайдер: DuckDuckGo (HTML)\nРезультатов: {maxResults}"
+            RunningText = Loc.F("exec.50", shortQuery),
+            CompletedText = Loc.F("exec.51", shortQuery),
+            PreviewText = Loc.F("exec.52", query, maxResults)
         };
     }
 
@@ -748,10 +749,10 @@ public sealed partial class AgentToolExecutor
         return new AgentPreparedCall
         {
             ToolName = AgentToolNames.ReadClipboard,
-            TargetPath = "Буфер обмена",
-            RunningText = "Читает буфер обмена...",
-            CompletedText = "Прочитан буфер обмена",
-            PreviewText = "Будет прочитан текст из системного буфера обмена."
+            TargetPath = Loc.T("exec.53"),
+            RunningText = Loc.T("exec.54"),
+            CompletedText = Loc.T("exec.55"),
+            PreviewText = Loc.T("exec.56")
         };
     }
 
@@ -759,18 +760,18 @@ public sealed partial class AgentToolExecutor
     {
         var text = GetRequiredStringAllowEmpty(args, "text", "content", "value");
         var preview = text.Length > 1000
-            ? text[..1000] + $"\n… (ещё {text.Length - 1000} символов)"
+            ? text[..1000] + Loc.F("exec.57", text.Length - 1000)
             : text;
-        if (preview.Length == 0) preview = "(пустой текст)";
+        if (preview.Length == 0) preview = Loc.T("exec.58");
 
         return new AgentPreparedCall
         {
             ToolName = AgentToolNames.WriteClipboard,
-            TargetPath = "Буфер обмена",
+            TargetPath = Loc.T("exec.53"),
             NewContent = text,
-            RunningText = "Записывает в буфер обмена...",
-            CompletedText = "Текст записан в буфер обмена",
-            PreviewText = $"Будет записано в буфер обмена ({text.Length} символов):\n{preview}"
+            RunningText = Loc.T("exec.59"),
+            CompletedText = Loc.T("exec.60"),
+            PreviewText = Loc.F("exec.61", text.Length, preview)
         };
     }
 
@@ -778,7 +779,7 @@ public sealed partial class AgentToolExecutor
     {
         var id = GetRequiredString(args, "id").Trim();
         if (id.Length == 0)
-            throw new AgentToolException("Параметр id не может быть пустым.");
+            throw new AgentToolException(Loc.T("exec.62"));
 
         var enabledIds = SkillService.GetEffectiveSkillIds(_chat, _settings)
             .Where(enabled => !string.IsNullOrWhiteSpace(enabled))
@@ -789,13 +790,13 @@ public sealed partial class AgentToolExecutor
         if (!enabledIds.Contains(normalizedId, StringComparer.OrdinalIgnoreCase))
         {
             var available = enabledIds.Count == 0
-                ? "нет подключённых навыков"
-                : "доступные: " + string.Join(", ", enabledIds);
-            throw new AgentToolException($"Навык «{id}» не подключён в этом чате ({available}).");
+                ? Loc.T("exec.63")
+                : Loc.T("exec.64") + string.Join(", ", enabledIds);
+            throw new AgentToolException(Loc.F("exec.65", id, available));
         }
 
         var skill = SkillService.FindSkill(normalizedId, _skillsDirectory)
-                    ?? throw new AgentToolException($"Файл навыка «{normalizedId}» не найден.");
+                    ?? throw new AgentToolException(Loc.F("exec.66", normalizedId));
 
         return new AgentPreparedCall
         {
@@ -803,9 +804,9 @@ public sealed partial class AgentToolExecutor
             TargetPath = skill.FilePath,
             ResolvedPath = skill.FilePath,
             SkillId = skill.Id,
-            RunningText = $"Загружает навык «{skill.Name}»...",
-            CompletedText = $"Загружен навык «{skill.Name}»",
-            PreviewText = $"Навык: {skill.Name} ({skill.Id}.md)\n{skill.FilePath}"
+            RunningText = Loc.F("exec.67", skill.Name),
+            CompletedText = Loc.F("exec.68", skill.Name),
+            PreviewText = Loc.F("exec.69", skill.Name, skill.Id, skill.FilePath)
         };
     }
 
@@ -816,7 +817,7 @@ public sealed partial class AgentToolExecutor
         var target = ResolvePath(rawPath);
 
         if (Directory.Exists(target))
-            throw new AgentToolException($"Путь указывает на директорию: {target}");
+            throw new AgentToolException(Loc.F("exec.70", target));
         EnsureAllowed(target, isFile: true);
 
         var oldContent = "";
@@ -840,13 +841,13 @@ public sealed partial class AgentToolExecutor
             Diff = diff.DiffText,
             AddedLines = diff.AddedLines,
             RemovedLines = diff.RemovedLines,
-            RunningText = $"Записывает {fileName}...",
-            CompletedText = $"Записан {fileName}",
+            RunningText = Loc.F("exec.71", fileName),
+            CompletedText = Loc.F("exec.72", fileName),
             PreviewText = diff.DiffText.Length > 0
                 ? diff.DiffText
                 : existed
-                    ? $"Файл: {target}\nСодержимое не изменится."
-                    : $"Файл: {target}\nФайл будет создан (пустой)."
+                    ? Loc.F("exec.73", target)
+                    : Loc.F("exec.74", target)
         };
     }
 
@@ -858,11 +859,11 @@ public sealed partial class AgentToolExecutor
         var replaceAll = GetOptionalBool(args, "replace_all", "replaceAll", false);
 
         if (oldText.Length == 0)
-            throw new AgentToolException("Параметр old_text не может быть пустым.");
+            throw new AgentToolException(Loc.T("exec.75"));
 
         var target = ResolvePath(rawPath);
         if (!File.Exists(target))
-            throw new AgentToolException($"Файл не найден: {target}");
+            throw new AgentToolException(Loc.F("exec.11", target));
 
         EnsureAllowed(target, isFile: true);
         EnsureTextFileAccessible(target);
@@ -870,18 +871,18 @@ public sealed partial class AgentToolExecutor
 
         var occurrences = CountOccurrences(oldContent, oldText);
         if (occurrences == 0)
-            throw new AgentToolException("Указанный old_text не найден в файле.");
+            throw new AgentToolException(Loc.T("exec.76"));
         if (occurrences > 1 && !replaceAll)
         {
             throw new AgentToolException(
-                $"Текст old_text встречается {occurrences} раз(а). Уточните фрагмент или включите replace_all.");
+                Loc.F("exec.77", occurrences));
         }
 
         var newContent = replaceAll
             ? oldContent.Replace(oldText, newText, StringComparison.Ordinal)
             : ReplaceFirst(oldContent, oldText, newText);
         if (newContent == oldContent)
-            throw new AgentToolException("Новое содержимое совпадает с исходным.");
+            throw new AgentToolException(Loc.T("exec.78"));
 
         var diff = TextDiff.Compute(oldContent, newContent);
         var fileName = Path.GetFileName(target);
@@ -897,8 +898,8 @@ public sealed partial class AgentToolExecutor
             AddedLines = diff.AddedLines,
             RemovedLines = diff.RemovedLines,
             ReplaceAll = replaceAll,
-            RunningText = $"Редактирует {fileName}...",
-            CompletedText = $"Изменён {fileName}",
+            RunningText = Loc.F("exec.79", fileName),
+            CompletedText = Loc.F("exec.80", fileName),
             PreviewText = diff.DiffText
         };
     }
@@ -908,9 +909,9 @@ public sealed partial class AgentToolExecutor
         var rawPath = GetRequiredString(args, "path");
         var target = ResolvePath(rawPath);
         if (Directory.Exists(target))
-            throw new AgentToolException("delete_file удаляет только файлы, не директории.");
+            throw new AgentToolException(Loc.T("exec.81"));
         if (!File.Exists(target))
-            throw new AgentToolException($"Файл не найден: {target}");
+            throw new AgentToolException(Loc.F("exec.11", target));
 
         EnsureAllowed(target, isFile: true);
 
@@ -936,11 +937,11 @@ public sealed partial class AgentToolExecutor
             Diff = diff.DiffText,
             AddedLines = 0,
             RemovedLines = diff.RemovedLines,
-            RunningText = $"Удаляет {fileName}...",
-            CompletedText = $"Удалён {fileName}",
+            RunningText = Loc.F("exec.82", fileName),
+            CompletedText = Loc.F("exec.83", fileName),
             PreviewText = diff.DiffText.Length > 0
                 ? diff.DiffText
-                : $"Файл: {target}\nФайл будет удалён."
+                : Loc.F("exec.84", target)
         };
     }
 
@@ -951,7 +952,7 @@ public sealed partial class AgentToolExecutor
         var isFile = File.Exists(target);
         var isDirectory = Directory.Exists(target);
         if (!isFile && !isDirectory)
-            throw new AgentToolException($"Путь не найден: {target}");
+            throw new AgentToolException(Loc.F("exec.6", target));
 
         EnsureAllowed(target, isFile);
         var display = GetDisplayPath(target);
@@ -965,11 +966,11 @@ public sealed partial class AgentToolExecutor
             ToolName = AgentToolNames.GetFileInfo,
             TargetPath = target,
             ResolvedPath = target,
-            RunningText = $"Получает сведения о {name}...",
-            CompletedText = $"Получены сведения о {name}",
-            PreviewText = $"Путь: {display}\nТип: {GetFileTypeLabel(target, isDirectory)}\n" +
-                          $"Размер: {sizeLabel}\nСоздан: {info.CreationTime:yyyy-MM-dd HH:mm:ss}\n" +
-                          $"Изменён: {info.LastWriteTime:yyyy-MM-dd HH:mm:ss}"
+            RunningText = Loc.F("exec.85", name),
+            CompletedText = Loc.F("exec.86", name),
+            PreviewText = Loc.F("exec.87", display, GetFileTypeLabel(target, isDirectory)) +
+                          Loc.F("exec.88", sizeLabel, info.CreationTime) +
+                          Loc.F("exec.89", info.LastWriteTime)
         };
     }
 
@@ -978,9 +979,9 @@ public sealed partial class AgentToolExecutor
         var target = ResolvePath(GetRequiredString(args, "path"));
         EnsureAllowedLocation(target);
         if (File.Exists(target))
-            throw new AgentToolException($"По пути уже существует файл: {target}");
+            throw new AgentToolException(Loc.F("exec.90", target));
         if (Directory.Exists(target))
-            throw new AgentToolException($"Директория уже существует: {target}");
+            throw new AgentToolException(Loc.F("exec.91", target));
 
         EnsureAllowed(target, isFile: false);
         var display = GetDisplayPath(target);
@@ -992,9 +993,9 @@ public sealed partial class AgentToolExecutor
             ToolName = AgentToolNames.CreateDirectory,
             TargetPath = target,
             ResolvedPath = target,
-            RunningText = $"Создаёт папку {name}...",
-            CompletedText = $"Создана папка {name}",
-            PreviewText = $"Папка: {display}\nБудет создана новая директория (включая недостающие родительские)."
+            RunningText = Loc.F("exec.92", name),
+            CompletedText = Loc.F("exec.93", name),
+            PreviewText = Loc.F("exec.94", display)
         };
     }
 
@@ -1005,20 +1006,20 @@ public sealed partial class AgentToolExecutor
         EnsureAllowedLocation(source);
         EnsureAllowedLocation(destination);
         if (!File.Exists(source))
-            throw new AgentToolException($"Исходный файл не найден: {source}");
+            throw new AgentToolException(Loc.F("exec.95", source));
         EnsureAllowed(source, isFile: true);
         EnsureAllowed(destination, isFile: true);
 
         if (Directory.Exists(destination))
-            throw new AgentToolException($"Путь назначения указывает на директорию: {destination}");
+            throw new AgentToolException(Loc.F("exec.96", destination));
         if (source.Equals(destination, StringComparison.OrdinalIgnoreCase))
-            throw new AgentToolException("Исходный и конечный пути совпадают.");
+            throw new AgentToolException(Loc.T("exec.97"));
 
         var overwrite = GetOptionalBool(args, "overwrite", false);
         if (File.Exists(destination) && !overwrite)
         {
             throw new AgentToolException(
-                $"Файл назначения уже существует: {destination}. Укажите overwrite=true для перезаписи.");
+                Loc.F("exec.98", destination));
         }
 
         var sourceName = Path.GetFileName(source);
@@ -1030,10 +1031,10 @@ public sealed partial class AgentToolExecutor
             ResolvedPath = source,
             SecondaryPath = destination,
             Overwrite = overwrite,
-            RunningText = $"Копирует {sourceName}...",
-            CompletedText = $"Скопирован {sourceName}",
-            PreviewText = $"Источник: {GetDisplayPath(source)}\nНазначение: {GetDisplayPath(destination)}\n" +
-                          $"Размер: {FormatByteSize(size)}\nПерезапись: {(overwrite ? "да" : "нет")}"
+            RunningText = Loc.F("exec.99", sourceName),
+            CompletedText = Loc.F("exec.100", sourceName),
+            PreviewText = Loc.F("exec.101", GetDisplayPath(source), GetDisplayPath(destination)) +
+                          Loc.F("exec.102", FormatByteSize(size), (overwrite ? Loc.T("exec.391") : Loc.T("exec.392")))
         };
     }
 
@@ -1045,27 +1046,27 @@ public sealed partial class AgentToolExecutor
         var isFile = File.Exists(source);
         var isDirectory = Directory.Exists(source);
         if (!isFile && !isDirectory)
-            throw new AgentToolException($"Исходный путь не найден: {source}");
+            throw new AgentToolException(Loc.F("exec.103", source));
 
         EnsureAllowed(source, isFile);
         if (isDirectory && IsAllowedRootDirectory(source))
-            throw new AgentToolException("Нельзя перемещать корневую разрешённую директорию.");
+            throw new AgentToolException(Loc.T("exec.104"));
         EnsureAllowedLocation(destination);
         EnsureAllowed(destination, isFile);
         if (source.Equals(destination, StringComparison.OrdinalIgnoreCase))
-            throw new AgentToolException("Исходный и конечный пути совпадают.");
+            throw new AgentToolException(Loc.T("exec.97"));
 
         if (isDirectory)
         {
             if (IsUnderDirectory(destination, source))
-                throw new AgentToolException("Нельзя переместить папку внутрь самой себя.");
+                throw new AgentToolException(Loc.T("exec.105"));
             if (File.Exists(destination) || Directory.Exists(destination))
-                throw new AgentToolException($"Папка назначения уже существует: {destination}");
+                throw new AgentToolException(Loc.F("exec.106", destination));
         }
         else if (File.Exists(destination) && !GetOptionalBool(args, "overwrite", false))
         {
             throw new AgentToolException(
-                $"Файл назначения уже существует: {destination}. Укажите overwrite=true для перезаписи.");
+                Loc.F("exec.98", destination));
         }
 
         var overwrite = !isDirectory && GetOptionalBool(args, "overwrite", false);
@@ -1082,8 +1083,8 @@ public sealed partial class AgentToolExecutor
             IsDirectoryOperation = isDirectory,
             RunningText = $"{(isDirectory ? "Перемещает папку" : "Перемещает файл")} {sourceName}...",
             CompletedText = $"{(isDirectory ? "Перемещена папка" : "Перемещён файл")} {sourceName}",
-            PreviewText = $"Источник: {GetDisplayPath(source)}\nНазначение: {GetDisplayPath(destination)}\n" +
-                          $"Тип: {(isDirectory ? "Папка" : "Файл")}\nПерезапись: {(overwrite ? "да" : "нет")}"
+            PreviewText = Loc.F("exec.101", GetDisplayPath(source), GetDisplayPath(destination)) +
+                          Loc.F("exec.107", (isDirectory ? Loc.T("exec.363") : Loc.T("exec.365")), (overwrite ? Loc.T("exec.391") : Loc.T("exec.392")))
         };
     }
 
@@ -1091,12 +1092,12 @@ public sealed partial class AgentToolExecutor
     {
         var elements = GetBatchOperationElements(args);
         if (elements.Count == 0)
-            throw new AgentToolException("Не указаны операции для пакетного выполнения.");
+            throw new AgentToolException(Loc.T("exec.108"));
         if (elements.Count > MaxBatchFileOperations)
         {
             throw new AgentToolException(
-                $"Слишком много операций в одном вызове: {elements.Count}. Максимум — {MaxBatchFileOperations}; " +
-                "разбейте на части.");
+                Loc.F("exec.109", elements.Count, MaxBatchFileOperations) +
+                Loc.T("exec.110"));
         }
 
         var dryRun = GetOptionalBool(args, "dry_run", "dryRun", false);
@@ -1120,31 +1121,31 @@ public sealed partial class AgentToolExecutor
 
         var invalidCount = plans.Count(plan => plan.Error is not null);
         var preview = new StringBuilder();
-        preview.AppendLine($"Операций: {plans.Count}");
+        preview.AppendLine(Loc.F("exec.111", plans.Count));
         preview.AppendLine($"dry_run: {(dryRun ? "да" : "нет")}");
         if (toolName == AgentToolNames.BatchDeleteFiles)
             preview.AppendLine($"skip_missing: {(skipMissing ? "да" : "нет")}");
         else
             preview.AppendLine($"conflict: {conflictMode}");
         if (invalidCount > 0)
-            preview.AppendLine($"Ошибок валидации: {invalidCount}");
-        preview.AppendLine("Операции:");
+            preview.AppendLine(Loc.F("exec.112", invalidCount));
+        preview.AppendLine(Loc.T("exec.113"));
         foreach (var plan in plans.Take(20))
         {
             var line = $"{plan.Index}. {DescribeBatchFileOperation(plan, toolName)}";
             if (plan.Error is not null)
-                line += $" — ошибка: {plan.Error}";
+                line += Loc.F("exec.114", plan.Error);
             preview.AppendLine(line);
         }
 
         if (plans.Count > 20)
-            preview.AppendLine($"… ещё {plans.Count - 20}");
+            preview.AppendLine(Loc.F("exec.115", plans.Count - 20));
         if (dryRun)
-            preview.AppendLine("Режим dry_run: изменения не вносятся, только проверка и план.");
+            preview.AppendLine(Loc.T("exec.116"));
         else
             preview.AppendLine(
-                "Внимание: изменения будут внесены в файловую систему; существующие пути " +
-                "обрабатываются по правилу conflict.");
+                Loc.T("exec.117") +
+                Loc.T("exec.118"));
 
         var targetPath = plans.Count == 1
             ? (string.IsNullOrEmpty(plans[0].DestinationDisplay)
@@ -1173,7 +1174,7 @@ public sealed partial class AgentToolExecutor
         if (conflictMode is not ("error" or "skip" or "overwrite" or "rename"))
         {
             throw new AgentToolException(
-                "Параметр conflict должен быть одним из: error, skip, overwrite, rename.");
+                Loc.T("exec.119"));
         }
 
         return conflictMode;
@@ -1186,7 +1187,7 @@ public sealed partial class AgentToolExecutor
             if (!args.TryGetProperty(name, out var value)) continue;
             if (value.ValueKind == JsonValueKind.Null) continue;
             if (value.ValueKind != JsonValueKind.Array)
-                throw new AgentToolException($"Параметр {name} должен быть массивом операций.");
+                throw new AgentToolException(Loc.F("exec.120", name));
 
             var list = new List<JsonElement>();
             foreach (var item in value.EnumerateArray())
@@ -1194,7 +1195,7 @@ public sealed partial class AgentToolExecutor
             return list;
         }
 
-        throw new AgentToolException("Не указан массив operations (список операций).");
+        throw new AgentToolException(Loc.T("exec.121"));
     }
 
     private BatchFileOperationPlan BuildBatchFileOperationPlan(
@@ -1212,16 +1213,16 @@ public sealed partial class AgentToolExecutor
                 case AgentToolNames.BatchCopyFiles:
                 {
                     if (element.ValueKind != JsonValueKind.Object)
-                        throw new AgentToolException("Операция должна быть объектом с полями source и destination.");
+                        throw new AgentToolException(Loc.T("exec.122"));
 
                     plan.RawSource = (GetOptionalString(element, "source", "from", "source_path") ?? "").Trim();
                     plan.RawDestination = (GetOptionalString(element, "destination", "to", "destination_path", "target") ?? "").Trim();
                     plan.Overwrite = GetOptionalBool(element, "overwrite", false);
                     plan.ConflictMode = plan.Overwrite ? "overwrite" : defaultConflictMode;
                     if (plan.RawSource.Length == 0)
-                        throw new AgentToolException("Не указан обязательный параметр source.");
+                        throw new AgentToolException(Loc.T("exec.123"));
                     if (plan.RawDestination.Length == 0)
-                        throw new AgentToolException("Не указан обязательный параметр destination.");
+                        throw new AgentToolException(Loc.T("exec.124"));
 
                     var source = ResolvePath(plan.RawSource);
                     var destination = ResolvePath(plan.RawDestination);
@@ -1234,9 +1235,9 @@ public sealed partial class AgentToolExecutor
                         if (Directory.Exists(destination) || destinationIsFolderHint)
                         {
                             if (File.Exists(destination))
-                                throw new AgentToolException($"Путь назначения указывает на файл, а не на директорию: {destination}");
+                                throw new AgentToolException(Loc.F("exec.125", destination));
                             if (string.IsNullOrEmpty(sourceFileName))
-                                throw new AgentToolException($"Не удалось определить имя файла источника: {source}");
+                                throw new AgentToolException(Loc.F("exec.126", source));
                             destination = Path.Combine(destination, sourceFileName);
                         }
                     }
@@ -1246,9 +1247,9 @@ public sealed partial class AgentToolExecutor
                         if (sourceIsFile && (Directory.Exists(destination) || destinationIsFolderHint))
                         {
                             if (File.Exists(destination))
-                                throw new AgentToolException($"Путь назначения указывает на файл, а не на директорию: {destination}");
+                                throw new AgentToolException(Loc.F("exec.125", destination));
                             if (string.IsNullOrEmpty(sourceFileName))
-                                throw new AgentToolException($"Не удалось определить имя файла источника: {source}");
+                                throw new AgentToolException(Loc.F("exec.126", source));
                             destination = Path.Combine(destination, sourceFileName);
                         }
                     }
@@ -1263,13 +1264,13 @@ public sealed partial class AgentToolExecutor
                         EnsureAllowedLocation(source);
                         EnsureAllowedLocation(destination);
                         if (!File.Exists(source))
-                            throw new AgentToolException($"Исходный файл не найден: {source}");
+                            throw new AgentToolException(Loc.F("exec.95", source));
                         EnsureAllowed(source, isFile: true);
                         EnsureAllowed(destination, isFile: true);
                         if (Directory.Exists(destination))
-                            throw new AgentToolException($"Путь назначения указывает на директорию: {destination}");
+                            throw new AgentToolException(Loc.F("exec.96", destination));
                         if (source.Equals(destination, StringComparison.OrdinalIgnoreCase))
-                            throw new AgentToolException("Исходный и конечный пути совпадают.");
+                            throw new AgentToolException(Loc.T("exec.97"));
                         plan.IsDirectory = false;
                     }
                     else
@@ -1278,18 +1279,18 @@ public sealed partial class AgentToolExecutor
                         var isFile = File.Exists(source);
                         var isDirectory = Directory.Exists(source);
                         if (!isFile && !isDirectory)
-                            throw new AgentToolException($"Исходный путь не найден: {source}");
+                            throw new AgentToolException(Loc.F("exec.103", source));
                         EnsureAllowed(source, isFile);
                         if (isDirectory && IsAllowedRootDirectory(source))
-                            throw new AgentToolException("Нельзя перемещать корневую разрешённую директорию.");
+                            throw new AgentToolException(Loc.T("exec.104"));
                         EnsureAllowedLocation(destination);
                         EnsureAllowed(destination, isFile);
                         if (source.Equals(destination, StringComparison.OrdinalIgnoreCase))
-                            throw new AgentToolException("Исходный и конечный пути совпадают.");
+                            throw new AgentToolException(Loc.T("exec.97"));
                         if (isDirectory && IsUnderDirectory(destination, source))
-                            throw new AgentToolException("Нельзя переместить папку внутрь самой себя.");
+                            throw new AgentToolException(Loc.T("exec.105"));
                         if (!isDirectory && Directory.Exists(destination))
-                            throw new AgentToolException($"Путь назначения указывает на директорию: {destination}");
+                            throw new AgentToolException(Loc.F("exec.96", destination));
                         plan.IsDirectory = isDirectory;
                     }
                     break;
@@ -1303,11 +1304,11 @@ public sealed partial class AgentToolExecutor
                     else if (element.ValueKind == JsonValueKind.Object)
                         rawPath = (GetOptionalString(element, "path", "file", "directory", "target") ?? "").Trim();
                     else
-                        throw new AgentToolException("Операция должна быть объектом с полем path или строкой пути.");
+                        throw new AgentToolException(Loc.T("exec.127"));
 
                     plan.RawSource = rawPath;
                     if (rawPath.Length == 0)
-                        throw new AgentToolException("Не указан обязательный параметр path.");
+                        throw new AgentToolException(Loc.T("exec.128"));
 
                     var target = ResolvePath(rawPath);
                     plan.SourcePath = target;
@@ -1321,18 +1322,18 @@ public sealed partial class AgentToolExecutor
                     else
                     {
                         if (Directory.Exists(target))
-                            throw new AgentToolException("delete_file удаляет только файлы, не директории.");
+                            throw new AgentToolException(Loc.T("exec.81"));
                         EnsureAllowed(target, isFile: true);
                     }
                     break;
                 }
                 default:
-                    throw new AgentToolException($"Неизвестный пакетный инструмент: {toolName}.");
+                    throw new AgentToolException(Loc.F("exec.129", toolName));
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            plan.Error = ex is AgentToolException ? ex.Message : $"ошибка: {ex.Message}";
+            plan.Error = ex is AgentToolException ? ex.Message : Loc.F("exec.130", ex.Message);
             if (string.IsNullOrEmpty(plan.SourceDisplay))
                 plan.SourceDisplay = plan.RawSource;
             if (string.IsNullOrEmpty(plan.DestinationDisplay))
@@ -1345,49 +1346,49 @@ public sealed partial class AgentToolExecutor
     private static string DescribeBatchFileOperation(BatchFileOperationPlan plan, string toolName)
     {
         var source = string.IsNullOrEmpty(plan.SourceDisplay) ? plan.RawSource : plan.SourceDisplay;
-        if (string.IsNullOrEmpty(source)) source = "(путь не указан)";
+        if (string.IsNullOrEmpty(source)) source = Loc.T("exec.131");
         if (toolName is AgentToolNames.BatchMoveFiles or AgentToolNames.BatchCopyFiles)
         {
             var destination = string.IsNullOrEmpty(plan.DestinationDisplay)
                 ? plan.RawDestination
                 : plan.DestinationDisplay;
-            if (string.IsNullOrEmpty(destination)) destination = "(путь не указан)";
-            var verb = toolName == AgentToolNames.BatchMoveFiles ? "переместить" : "скопировать";
-            var kind = plan.IsDirectory ? "папку" : "файл";
+            if (string.IsNullOrEmpty(destination)) destination = Loc.T("exec.131");
+            var verb = toolName == AgentToolNames.BatchMoveFiles ? Loc.T("exec.132") : Loc.T("exec.133");
+            var kind = plan.IsDirectory ? Loc.T("exec.134") : Loc.T("exec.135");
             return $"{verb} {kind}: {source} → {destination}";
         }
 
         return toolName switch
         {
-            AgentToolNames.BatchDeleteFiles => $"удалить файл: {source}",
-            AgentToolNames.BatchCreateDirectories => $"создать папку: {source}",
+            AgentToolNames.BatchDeleteFiles => Loc.F("exec.136", source),
+            AgentToolNames.BatchCreateDirectories => Loc.F("exec.137", source),
             _ => source
         };
     }
 
     private static string GetBatchFileRunningText(string toolName, int count, bool dryRun)
     {
-        if (dryRun) return $"Анализирует {count} операций...";
+        if (dryRun) return Loc.F("exec.138", count);
         return toolName switch
         {
-            AgentToolNames.BatchMoveFiles => $"Пакетно перемещает {count} операций...",
-            AgentToolNames.BatchCopyFiles => $"Пакетно копирует {count} операций...",
-            AgentToolNames.BatchDeleteFiles => $"Пакетно удаляет {count} операций...",
-            AgentToolNames.BatchCreateDirectories => $"Пакетно создаёт папки: {count}...",
-            _ => $"Выполняет {count} операций..."
+            AgentToolNames.BatchMoveFiles => Loc.F("exec.139", count),
+            AgentToolNames.BatchCopyFiles => Loc.F("exec.140", count),
+            AgentToolNames.BatchDeleteFiles => Loc.F("exec.141", count),
+            AgentToolNames.BatchCreateDirectories => Loc.F("exec.142", count),
+            _ => Loc.F("exec.143", count)
         };
     }
 
     private static string GetBatchFileCompletedText(string toolName, int count, bool dryRun)
     {
-        if (dryRun) return $"Проанализировано операций: {count}";
+        if (dryRun) return Loc.F("exec.144", count);
         return toolName switch
         {
-            AgentToolNames.BatchMoveFiles => $"Пакетное перемещение завершено: {count} операций",
-            AgentToolNames.BatchCopyFiles => $"Пакетное копирование завершено: {count} операций",
-            AgentToolNames.BatchDeleteFiles => $"Пакетное удаление завершено: {count} операций",
-            AgentToolNames.BatchCreateDirectories => $"Пакетное создание папок завершено: {count} операций",
-            _ => $"Пакетная операция завершена: {count}"
+            AgentToolNames.BatchMoveFiles => Loc.F("exec.145", count),
+            AgentToolNames.BatchCopyFiles => Loc.F("exec.146", count),
+            AgentToolNames.BatchDeleteFiles => Loc.F("exec.147", count),
+            AgentToolNames.BatchCreateDirectories => Loc.F("exec.148", count),
+            _ => Loc.F("exec.149", count)
         };
     }
 
@@ -1396,7 +1397,7 @@ public sealed partial class AgentToolExecutor
         var target = ResolvePath(GetRequiredString(args, "path", "archive", "file"));
         EnsureAllowedLocation(target);
         if (!File.Exists(target))
-            throw new AgentToolException($"Архив не найден: {target}");
+            throw new AgentToolException(Loc.F("exec.150", target));
         EnsureAllowed(target, isFile: true);
         EnsureSupportedArchiveExtension(target);
 
@@ -1407,10 +1408,10 @@ public sealed partial class AgentToolExecutor
             ToolName = AgentToolNames.ListArchive,
             TargetPath = target,
             ResolvedPath = target,
-            RunningText = $"Просматривает архив {name}...",
-            CompletedText = $"Просмотрен архив {name}",
-            PreviewText = $"Архив: {GetDisplayPath(target)}\nРазмер: {FormatByteSize(size)}\n" +
-                          "Содержимое будет показано без распаковки."
+            RunningText = Loc.F("exec.151", name),
+            CompletedText = Loc.F("exec.152", name),
+            PreviewText = Loc.F("exec.153", GetDisplayPath(target), FormatByteSize(size)) +
+                          Loc.T("exec.154")
         };
     }
 
@@ -1419,7 +1420,7 @@ public sealed partial class AgentToolExecutor
         var archivePath = ResolvePath(GetRequiredString(args, "path", "archive", "file"));
         EnsureAllowedLocation(archivePath);
         if (!File.Exists(archivePath))
-            throw new AgentToolException($"Архив не найден: {archivePath}");
+            throw new AgentToolException(Loc.F("exec.150", archivePath));
         EnsureAllowed(archivePath, isFile: true);
         EnsureSupportedArchiveExtension(archivePath);
 
@@ -1438,7 +1439,7 @@ public sealed partial class AgentToolExecutor
         EnsureAllowedLocation(destination);
         EnsureAllowed(destination, isFile: false);
         if (File.Exists(destination))
-            throw new AgentToolException($"Путь назначения указывает на файл: {destination}");
+            throw new AgentToolException(Loc.F("exec.155", destination));
         var destinationRoot = Path.GetFullPath(destination);
         var overwrite = GetOptionalBool(args, "overwrite", false);
         var entries = new List<AgentArchivePlanEntry>();
@@ -1455,14 +1456,14 @@ public sealed partial class AgentToolExecutor
                 if (!string.IsNullOrWhiteSpace(entry.LinkTarget))
                 {
                     throw new AgentToolException(
-                        "Архив содержит символическую ссылку; распаковка таких архивов не поддерживается.");
+                        Loc.T("exec.156"));
                 }
 
                 var isDirectory = entry.IsDirectory;
                 if (!TryResolveArchiveEntryTarget(destinationRoot, entry.Name, out var fullPath))
                 {
                     throw new AgentToolException(
-                        $"Архив содержит недопустимый путь (Zip Slip): {entry.Name}");
+                        Loc.F("exec.157", entry.Name));
                 }
 
                 if (fullPath.Equals(destinationRoot, StringComparison.OrdinalIgnoreCase))
@@ -1473,7 +1474,7 @@ public sealed partial class AgentToolExecutor
                 if (entries.Count >= MaxArchiveEntries)
                 {
                     throw new AgentToolException(
-                        $"В архиве слишком много элементов (максимум {MaxArchiveEntries}).");
+                        Loc.F("exec.158", MaxArchiveEntries));
                 }
 
                 if (isDirectory)
@@ -1489,16 +1490,16 @@ public sealed partial class AgentToolExecutor
                 if (totalBytes > MaxArchiveTotalBytes)
                 {
                     throw new AgentToolException(
-                        $"Суммарный размер распакованных файлов превышает {FormatByteSize(MaxArchiveTotalBytes)}.");
+                        Loc.F("exec.159", FormatByteSize(MaxArchiveTotalBytes)));
                 }
 
                 if (!overwrite)
                 {
                     if (File.Exists(fullPath))
                         throw new AgentToolException(
-                            $"Файл уже существует: {fullPath}. Укажите overwrite=true для перезаписи.");
+                            Loc.F("exec.160", fullPath));
                     if (isDirectory && File.Exists(fullPath))
-                        throw new AgentToolException($"По пути папки существует файл: {fullPath}");
+                        throw new AgentToolException(Loc.F("exec.161", fullPath));
                 }
 
                 entries.Add(new AgentArchivePlanEntry
@@ -1513,35 +1514,35 @@ public sealed partial class AgentToolExecutor
         }
         catch (InvalidDataException ex)
         {
-            throw new AgentToolException($"Не удалось открыть архив: {ex.Message}");
+            throw new AgentToolException(Loc.F("exec.162", ex.Message));
         }
         catch (EndOfStreamException ex)
         {
-            throw new AgentToolException($"Не удалось открыть архив: {ex.Message}");
+            throw new AgentToolException(Loc.F("exec.162", ex.Message));
         }
         catch (SharpCompressException ex)
         {
-            throw new AgentToolException($"Не удалось открыть архив: {ex.Message}");
+            throw new AgentToolException(Loc.F("exec.162", ex.Message));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            throw new AgentToolException($"Не удалось прочитать архив: {ex.Message}");
+            throw new AgentToolException(Loc.F("exec.163", ex.Message));
         }
 
         var archiveName = Path.GetFileName(archivePath);
         var preview = new StringBuilder();
-        preview.AppendLine($"Архив: {GetDisplayPath(archivePath)}");
-        preview.AppendLine($"Назначение: {GetDisplayPath(destinationRoot)}");
-        preview.AppendLine($"Файлов: {fileCount}, папок: {directoryCount}");
-        preview.AppendLine($"Общий размер: {FormatByteSize(totalBytes)}");
-        preview.AppendLine($"Перезапись: {(overwrite ? "да" : "нет")}");
+        preview.AppendLine(Loc.F("exec.164", GetDisplayPath(archivePath)));
+        preview.AppendLine(Loc.F("exec.165", GetDisplayPath(destinationRoot)));
+        preview.AppendLine(Loc.F("exec.166", fileCount, directoryCount));
+        preview.AppendLine(Loc.F("exec.167", FormatByteSize(totalBytes)));
+        preview.AppendLine(Loc.F("exec.168", (overwrite ? Loc.T("exec.391") : Loc.T("exec.392"))));
         if (entries.Count > 0)
         {
-            preview.AppendLine("Содержимое:");
+            preview.AppendLine(Loc.T("exec.169"));
             foreach (var entry in entries.Take(20))
                 preview.AppendLine($"  {entry.EntryName}");
             if (entries.Count > 20)
-                preview.AppendLine($"  … ещё {entries.Count - 20}");
+                preview.AppendLine(Loc.F("exec.170", entries.Count - 20));
         }
 
         return new AgentPreparedCall
@@ -1555,8 +1556,8 @@ public sealed partial class AgentToolExecutor
             ArchiveEntryCount = fileCount,
             ArchiveDirectoryCount = directoryCount,
             ArchiveTotalBytes = totalBytes,
-            RunningText = $"Распаковывает {archiveName}...",
-            CompletedText = $"Распакован {archiveName}",
+            RunningText = Loc.F("exec.171", archiveName),
+            CompletedText = Loc.F("exec.172", archiveName),
             PreviewText = preview.ToString().TrimEnd()
         };
     }
@@ -1567,7 +1568,7 @@ public sealed partial class AgentToolExecutor
         var destination = ResolvePath(rawDestination);
         EnsureAllowedLocation(destination);
         if (File.Exists(destination))
-            throw new AgentToolException($"Путь назначения указывает на файл: {destination}");
+            throw new AgentToolException(Loc.F("exec.155", destination));
         EnsureAllowed(destination, isFile: false);
         var destinationRoot = Path.GetFullPath(destination);
 
@@ -1579,7 +1580,7 @@ public sealed partial class AgentToolExecutor
         if (conflictMode is not ("skip" or "overwrite" or "rename" or "error"))
         {
             throw new AgentToolException(
-                "Параметр conflict должен быть одним из: skip, overwrite, rename, error.");
+                Loc.T("exec.173"));
         }
 
         var archives = new List<string>();
@@ -1593,7 +1594,7 @@ public sealed partial class AgentToolExecutor
         var explicitArchives = GetStringList(args, "archives", "archive", "files");
         var rawSourceDir = GetOptionalString(args, "source_dir", "sourceDir", "directory", "path");
         if (explicitArchives.Count == 0 && string.IsNullOrWhiteSpace(rawSourceDir))
-            throw new AgentToolException("Укажите source_dir или archives (хотя бы один .zip или .7z архив).");
+            throw new AgentToolException(Loc.T("exec.174"));
 
         var rawPattern = GetOptionalString(args, "pattern");
         var hasCustomPattern = !string.IsNullOrWhiteSpace(rawPattern);
@@ -1605,9 +1606,9 @@ public sealed partial class AgentToolExecutor
             sourceDir = ResolvePath(rawSourceDir);
             EnsureAllowedLocation(sourceDir);
             if (File.Exists(sourceDir))
-                throw new AgentToolException($"source_dir указывает на файл, а не на папку: {sourceDir}");
+                throw new AgentToolException(Loc.F("exec.175", sourceDir));
             if (!Directory.Exists(sourceDir))
-                throw new AgentToolException($"Папка с архивами не найдена: {sourceDir}");
+                throw new AgentToolException(Loc.F("exec.176", sourceDir));
             EnsureAllowed(sourceDir, isFile: false);
 
             var root = FindContainingRoot(sourceDir) ?? sourceDir;
@@ -1636,41 +1637,41 @@ public sealed partial class AgentToolExecutor
         if (archives.Count == 0)
         {
             throw new AgentToolException(sourceDir is not null
-                ? $"В папке {GetDisplayPath(sourceDir)} не найдено .zip или .7z архивов " +
-                  (hasCustomPattern ? $"по маске «{pattern}»." : ".")
-                : "Не указаны архивы для распаковки.");
+                ? Loc.F("exec.177", GetDisplayPath(sourceDir)) +
+                  (hasCustomPattern ? Loc.F("exec.178", pattern) : ".")
+                : Loc.T("exec.179"));
         }
 
         if (archives.Count > MaxBatchArchives)
         {
             throw new AgentToolException(
-                $"Слишком много архивов в одном вызове: {archives.Count}. Максимум — {MaxBatchArchives}; " +
-                "разбейте распаковку на части.");
+                Loc.F("exec.180", archives.Count, MaxBatchArchives) +
+                Loc.T("exec.181"));
         }
 
         var preview = new StringBuilder();
-        preview.AppendLine($"Архивов: {archives.Count}");
-        preview.AppendLine($"Назначение: {GetDisplayPath(destinationRoot)}");
+        preview.AppendLine(Loc.F("exec.182", archives.Count));
+        preview.AppendLine(Loc.F("exec.165", GetDisplayPath(destinationRoot)));
         preview.AppendLine($"flatten: {(flatten ? "да" : "нет")}");
         preview.AppendLine($"strip_single_root: {(stripSingleRoot ? "да" : "нет")}");
         preview.AppendLine($"conflict: {conflictMode}");
         preview.AppendLine($"dry_run: {(dryRun ? "да" : "нет")}");
         if (sourceDir is not null)
-            preview.AppendLine($"source_dir: {GetDisplayPath(sourceDir)} (маска {patternLabel})");
-        preview.AppendLine("Архивы:");
+            preview.AppendLine(Loc.F("exec.183", GetDisplayPath(sourceDir), patternLabel));
+        preview.AppendLine(Loc.T("exec.184"));
         foreach (var archive in archives.Take(20))
             preview.AppendLine($"  {GetDisplayPath(archive)}");
         if (archives.Count > 20)
-            preview.AppendLine($"  … ещё {archives.Count - 20}");
+            preview.AppendLine(Loc.F("exec.170", archives.Count - 20));
         if (dryRun)
         {
-            preview.AppendLine("Режим dry_run: файлы записываться не будут, только анализ и план.");
+            preview.AppendLine(Loc.T("exec.185"));
         }
         else
         {
             preview.AppendLine(
-                "Внимание: будет выполнена распаковка в целевую папку; существующие файлы " +
-                "обрабатываются по правилу conflict.");
+                Loc.T("exec.186") +
+                Loc.T("exec.118"));
         }
 
         return new AgentPreparedCall
@@ -1684,11 +1685,11 @@ public sealed partial class AgentToolExecutor
             ConflictMode = conflictMode,
             DryRun = dryRun,
             RunningText = dryRun
-                ? $"Анализирует {archives.Count} архивов..."
-                : $"Распаковывает {archives.Count} архивов...",
+                ? Loc.F("exec.187", archives.Count)
+                : Loc.F("exec.188", archives.Count),
             CompletedText = dryRun
-                ? $"Проанализировано архивов: {archives.Count}"
-                : $"Пакетная распаковка завершена: {archives.Count}",
+                ? Loc.F("exec.189", archives.Count)
+                : Loc.F("exec.190", archives.Count),
             PreviewText = preview.ToString().TrimEnd()
         };
     }
@@ -1701,18 +1702,18 @@ public sealed partial class AgentToolExecutor
         EnsureAllowedLocation(archivePath);
         EnsureAllowed(archivePath, isFile: true);
         if (Directory.Exists(archivePath))
-            throw new AgentToolException($"Путь архива указывает на директорию: {archivePath}");
+            throw new AgentToolException(Loc.F("exec.191", archivePath));
 
         var overwrite = GetOptionalBool(args, "overwrite", false);
         if (File.Exists(archivePath) && !overwrite)
         {
             throw new AgentToolException(
-                $"Архив уже существует: {archivePath}. Укажите overwrite=true для перезаписи.");
+                Loc.F("exec.192", archivePath));
         }
 
         var sources = GetStringList(args, "sources", "source");
         if (sources.Count == 0)
-            throw new AgentToolException("Укажите хотя бы один файл или папку в параметре sources.");
+            throw new AgentToolException(Loc.T("exec.193"));
 
         var entries = new List<AgentArchivePlanEntry>();
         var seenNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1728,7 +1729,7 @@ public sealed partial class AgentToolExecutor
             {
                 EnsureAllowed(source, isFile: true);
                 if (source.Equals(archivePath, StringComparison.OrdinalIgnoreCase))
-                    throw new AgentToolException("Нельзя упаковать архив сам в себя.");
+                    throw new AgentToolException(Loc.T("exec.194"));
                 var length = new FileInfo(source).Length;
                 AddArchivePlanEntry(
                     entries,
@@ -1745,7 +1746,7 @@ public sealed partial class AgentToolExecutor
             {
                 EnsureAllowed(source, isFile: false);
                 if (IsUnderDirectory(archivePath, source))
-                    throw new AgentToolException("Архив нельзя создавать внутри упаковываемой папки.");
+                    throw new AgentToolException(Loc.T("exec.195"));
                 var rootName = Path.GetFileName(Path.TrimEndingDirectorySeparator(source));
                 if (string.IsNullOrEmpty(rootName)) rootName = "root";
                 AddArchivePlanEntry(
@@ -1769,21 +1770,21 @@ public sealed partial class AgentToolExecutor
             }
             else
             {
-                throw new AgentToolException($"Исходный путь не найден: {source}");
+                throw new AgentToolException(Loc.F("exec.103", source));
             }
         }
 
         var archiveName = Path.GetFileName(archivePath);
         var preview = new StringBuilder();
-        preview.AppendLine($"Архив: {GetDisplayPath(archivePath)}");
-        preview.AppendLine($"Элементов: {fileCount} файлов, {directoryCount} папок");
-        preview.AppendLine($"Общий размер: {FormatByteSize(totalBytes)}");
-        preview.AppendLine($"Перезапись: {(overwrite ? "да" : "нет")}");
-        preview.AppendLine("Будет упаковано:");
+        preview.AppendLine(Loc.F("exec.164", GetDisplayPath(archivePath)));
+        preview.AppendLine(Loc.F("exec.196", fileCount, directoryCount));
+        preview.AppendLine(Loc.F("exec.167", FormatByteSize(totalBytes)));
+        preview.AppendLine(Loc.F("exec.168", (overwrite ? Loc.T("exec.391") : Loc.T("exec.392"))));
+        preview.AppendLine(Loc.T("exec.197"));
         foreach (var entry in entries.Take(20))
             preview.AppendLine($"  {entry.EntryName}");
         if (entries.Count > 20)
-            preview.AppendLine($"  … ещё {entries.Count - 20}");
+            preview.AppendLine(Loc.F("exec.170", entries.Count - 20));
 
         return new AgentPreparedCall
         {
@@ -1795,8 +1796,8 @@ public sealed partial class AgentToolExecutor
             ArchiveEntryCount = fileCount,
             ArchiveDirectoryCount = directoryCount,
             ArchiveTotalBytes = totalBytes,
-            RunningText = $"Создаёт архив {archiveName}...",
-            CompletedText = $"Создан архив {archiveName}",
+            RunningText = Loc.F("exec.198", archiveName),
+            CompletedText = Loc.F("exec.199", archiveName),
             PreviewText = preview.ToString().TrimEnd()
         };
     }
@@ -1806,15 +1807,15 @@ public sealed partial class AgentToolExecutor
         var target = ResolvePath(GetRequiredString(args, "path", "file", "image"));
         EnsureAllowedLocation(target);
         if (Directory.Exists(target))
-            throw new AgentToolException($"Путь указывает на директорию: {target}");
+            throw new AgentToolException(Loc.F("exec.70", target));
         if (!File.Exists(target))
-            throw new AgentToolException($"Файл не найден: {target}");
+            throw new AgentToolException(Loc.F("exec.11", target));
         EnsureAllowed(target, isFile: true);
 
         if (!AttachmentService.TryGetImageMimeType(target, out var mime))
         {
             throw new AgentToolException(
-                "Формат изображения не поддерживается. Доступны: .png, .jpg, .jpeg, .webp, .gif.");
+                Loc.T("exec.200"));
         }
 
         long length;
@@ -1824,20 +1825,20 @@ public sealed partial class AgentToolExecutor
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            throw new AgentToolException($"Не удалось получить доступ к изображению: {ex.Message}");
+            throw new AgentToolException(Loc.F("exec.201", ex.Message));
         }
 
         if (length <= 0)
-            throw new AgentToolException("Файл изображения пуст.");
+            throw new AgentToolException(Loc.T("exec.202"));
         if (length > AttachmentService.MaxImageBytes)
         {
             throw new AgentToolException(
-                $"Изображение слишком большое ({FormatByteSize(length)}). Максимум: " +
+                Loc.F("exec.203", FormatByteSize(length)) +
                 $"{FormatByteSize(AttachmentService.MaxImageBytes)}.");
         }
 
         if (!LooksLikeImageFile(target))
-            throw new AgentToolException($"Файл не является корректным изображением: {target}");
+            throw new AgentToolException(Loc.F("exec.204", target));
 
         var name = Path.GetFileName(target);
         var display = GetDisplayPath(target);
@@ -1849,10 +1850,10 @@ public sealed partial class AgentToolExecutor
                 TargetPath = target,
                 ResolvedPath = target,
                 VisionUnsupported = true,
-                RunningText = $"Читает изображение {name}...",
-                CompletedText = $"Изображение {name} не передано (Vision отключён)",
-                PreviewText = $"Файл: {display}\nТип: {mime}\nРазмер: {FormatByteSize(length)}\n" +
-                              "Модель не поддерживает просмотр изображений (Vision отключён в настройках профиля)."
+                RunningText = Loc.F("exec.205", name),
+                CompletedText = Loc.F("exec.206", name),
+                PreviewText = Loc.F("exec.207", display, mime, FormatByteSize(length)) +
+                              Loc.T("exec.208")
             };
         }
 
@@ -1862,10 +1863,10 @@ public sealed partial class AgentToolExecutor
             TargetPath = target,
             ResolvedPath = target,
             ImagePath = target,
-            RunningText = $"Читает изображение {name}...",
-            CompletedText = $"Прочитано изображение {name}",
-            PreviewText = $"Файл: {display}\nТип: {mime}\nРазмер: {FormatByteSize(length)}\n" +
-                          "Изображение будет передано модели."
+            RunningText = Loc.F("exec.205", name),
+            CompletedText = Loc.F("exec.209", name),
+            PreviewText = Loc.F("exec.207", display, mime, FormatByteSize(length)) +
+                          Loc.T("exec.210")
         };
     }
 
@@ -1914,13 +1915,13 @@ public sealed partial class AgentToolExecutor
             count++;
             if (count >= 500)
             {
-                builder.AppendLine("… (список сокращён, показано не более 500 элементов)");
+                builder.AppendLine(Loc.T("exec.211"));
                 break;
             }
         }
 
         if (count == 0)
-            return $"В директории {GetDisplayPath(target)} нет доступных файлов.";
+            return Loc.F("exec.212", GetDisplayPath(target));
 
         return builder.ToString().TrimEnd();
     }
@@ -1945,7 +1946,7 @@ public sealed partial class AgentToolExecutor
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             if (directory.Equals(root, StringComparison.OrdinalIgnoreCase))
-                throw new AgentToolException($"Не удалось прочитать директорию: {ex.Message}");
+                throw new AgentToolException(Loc.F("exec.213", ex.Message));
             return;
         }
 
@@ -1969,7 +1970,7 @@ public sealed partial class AgentToolExecutor
         var start = prepared.StartLine ?? 1;
         var end = prepared.EndLine ?? Math.Min(lines.Length, start + DefaultReadLines - 1);
         if (start > lines.Length)
-            return $"Файл {GetDisplayPath(target)} содержит только {lines.Length} строк.";
+            return Loc.F("exec.214", GetDisplayPath(target), lines.Length);
 
         end = Math.Min(end, lines.Length);
         var maxEnd = Math.Min(end, start + MaxReadLines - 1);
@@ -1982,7 +1983,7 @@ public sealed partial class AgentToolExecutor
 
         if (maxEnd < end || (prepared.StartLine is null && prepared.EndLine is null && lines.Length > maxEnd))
         {
-            builder.AppendLine($"… (показаны строки {start}–{maxEnd} из {lines.Length})");
+            builder.AppendLine(Loc.F("exec.215", start, maxEnd, lines.Length));
         }
 
         return builder.ToString().TrimEnd();
@@ -2067,7 +2068,7 @@ public sealed partial class AgentToolExecutor
                     }
                     catch (RegexMatchTimeoutException)
                     {
-                        throw new AgentToolException("Превышен таймаут выполнения регулярного выражения.");
+                        throw new AgentToolException(Loc.T("exec.216"));
                     }
                 }
                 else
@@ -2100,14 +2101,14 @@ public sealed partial class AgentToolExecutor
                 matches++;
                 if (matches >= maxResults)
                 {
-                    builder.AppendLine($"… (показано не более {maxResults} совпадений)");
+                    builder.AppendLine(Loc.F("exec.217", maxResults));
                     return builder.ToString().TrimEnd();
                 }
             }
         }
 
         if (matches == 0)
-            return $"Совпадений не найдено: «{query}».";
+            return Loc.F("exec.218", query);
         return builder.ToString().TrimEnd();
     }
 
@@ -2126,7 +2127,7 @@ public sealed partial class AgentToolExecutor
         }
         catch (ArgumentException ex)
         {
-            throw new AgentToolException($"Некорректное регулярное выражение: {ex.Message}");
+            throw new AgentToolException(Loc.F("exec.219", ex.Message));
         }
     }
 
@@ -2208,20 +2209,20 @@ public sealed partial class AgentToolExecutor
             count++;
             if (count >= maxResults)
             {
-                builder.AppendLine($"… (показано не более {maxResults} результатов; уточните маску или путь)");
+                builder.AppendLine(Loc.F("exec.220", maxResults));
                 break;
             }
         }
 
         if (count == 0)
-            return $"Ничего не найдено по маске «{pattern}» в {GetDisplayPath(target)}.";
+            return Loc.F("exec.221", pattern, GetDisplayPath(target));
         return builder.ToString().TrimEnd();
     }
 
     private string ExecuteReadClipboard()
     {
         if (_clipboardReader is null)
-            throw new AgentToolException("Буфер обмена недоступен в текущем окружении.");
+            throw new AgentToolException(Loc.T("exec.222"));
 
         string? text;
         try
@@ -2234,23 +2235,23 @@ public sealed partial class AgentToolExecutor
         }
         catch (Exception ex)
         {
-            throw new AgentToolException($"Не удалось прочитать буфер обмена: {ex.Message}");
+            throw new AgentToolException(Loc.F("exec.223", ex.Message));
         }
 
         if (string.IsNullOrEmpty(text))
-            return "Буфер обмена пуст или не содержит текста.";
+            return Loc.T("exec.224");
 
         const int maxChars = 20000;
         var content = text.Length > maxChars
-            ? text[..maxChars] + "\n… (текст сокращён)"
+            ? text[..maxChars] + Loc.T("exec.225")
             : text;
-        return $"Текст из буфера обмена ({text.Length} символов):\n{content}";
+        return Loc.F("exec.226", text.Length, content);
     }
 
     private string ExecuteWriteClipboard(AgentPreparedCall prepared)
     {
         if (_clipboardWriter is null)
-            throw new AgentToolException("Буфер обмена недоступен в текущем окружении.");
+            throw new AgentToolException(Loc.T("exec.222"));
 
         var text = prepared.NewContent ?? "";
         try
@@ -2263,10 +2264,10 @@ public sealed partial class AgentToolExecutor
         }
         catch (Exception ex)
         {
-            throw new AgentToolException($"Не удалось записать в буфер обмена: {ex.Message}");
+            throw new AgentToolException(Loc.F("exec.227", ex.Message));
         }
 
-        return $"Текст записан в буфер обмена ({text.Length} символов).";
+        return Loc.F("exec.228", text.Length);
     }
 
     private async Task<string> ExecuteRunCommandAsync(AgentPreparedCall prepared, CancellationToken ct)
@@ -2302,7 +2303,7 @@ public sealed partial class AgentToolExecutor
         try
         {
             if (!process.Start())
-                throw new AgentToolException("Не удалось запустить процесс команды.");
+                throw new AgentToolException(Loc.T("exec.229"));
         }
         catch (AgentToolException)
         {
@@ -2310,7 +2311,7 @@ public sealed partial class AgentToolExecutor
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
         {
-            throw new AgentToolException($"Не удалось запустить команду: {ex.Message}");
+            throw new AgentToolException(Loc.F("exec.230", ex.Message));
         }
 
         try
@@ -2373,7 +2374,7 @@ public sealed partial class AgentToolExecutor
 
         var builder = new StringBuilder();
         if (timedOut)
-            builder.AppendLine($"Команда прервана по таймауту ({CommandTimeoutSeconds} сек).");
+            builder.AppendLine(Loc.F("exec.231", CommandTimeoutSeconds));
         builder.AppendLine($"exit_code: {exitCode}");
 
         var stdoutText = stdout.GetText().TrimEnd('\r', '\n');
@@ -2381,18 +2382,18 @@ public sealed partial class AgentToolExecutor
         if (stdoutText.Length > 0)
             builder.AppendLine(stdoutText);
         else
-            builder.AppendLine("(пусто)");
+            builder.AppendLine(Loc.T("exec.232"));
         if (stdout.Truncated)
-            builder.AppendLine($"… (stdout обрезан до {MaxCommandOutputChars} символов)");
+            builder.AppendLine(Loc.F("exec.233", MaxCommandOutputChars));
 
         var stderrText = stderr.GetText().TrimEnd('\r', '\n');
         builder.AppendLine("stderr:");
         if (stderrText.Length > 0)
             builder.AppendLine(stderrText);
         else
-            builder.AppendLine("(пусто)");
+            builder.AppendLine(Loc.T("exec.232"));
         if (stderr.Truncated)
-            builder.AppendLine($"… (stderr обрезан до {MaxCommandOutputChars} символов)");
+            builder.AppendLine(Loc.F("exec.234", MaxCommandOutputChars));
 
         return builder.ToString().TrimEnd();
     }
@@ -2519,7 +2520,7 @@ public sealed partial class AgentToolExecutor
             }
             catch (RegexMatchTimeoutException)
             {
-                throw new AgentToolException("Не удалось очистить HTML: превышен таймаут обработки страницы.");
+                throw new AgentToolException(Loc.T("exec.235"));
             }
         }
         else
@@ -2528,9 +2529,9 @@ public sealed partial class AgentToolExecutor
         }
 
         if (text.Length == 0)
-            text = "(страница не содержит читаемого текста)";
+            text = Loc.T("exec.236");
         if (text.Length > maxChars)
-            text = text[..maxChars] + "\n… (текст сокращён)";
+            text = text[..maxChars] + Loc.T("exec.225");
 
         var builder = new StringBuilder();
         builder.AppendLine($"URL: {finalUrl}");
@@ -2555,11 +2556,11 @@ public sealed partial class AgentToolExecutor
         }
         catch (RegexMatchTimeoutException)
         {
-            throw new AgentToolException("Не удалось разобрать результаты поиска: превышен таймаут обработки.");
+            throw new AgentToolException(Loc.T("exec.237"));
         }
 
         if (results.Count == 0)
-            return $"По запросу «{query}» результаты не найдены.";
+            return Loc.F("exec.238", query);
 
         var builder = new StringBuilder();
         for (var i = 0; i < results.Count; i++)
@@ -2590,7 +2591,7 @@ public sealed partial class AgentToolExecutor
             if (!response.IsSuccessStatusCode)
             {
                 throw new AgentToolException(
-                    $"HTTP-запрос вернул ошибку {(int)response.StatusCode} ({response.ReasonPhrase}).");
+                    Loc.F("exec.239", (int)response.StatusCode, response.ReasonPhrase));
             }
 
             var contentType = response.Content.Headers.ContentType?.ToString() ?? "";
@@ -2611,15 +2612,15 @@ public sealed partial class AgentToolExecutor
         }
         catch (TaskCanceledException)
         {
-            throw new AgentToolException($"Превышен таймаут загрузки: {url}");
+            throw new AgentToolException(Loc.F("exec.240", url));
         }
         catch (HttpRequestException ex)
         {
-            throw new AgentToolException($"Не удалось загрузить {url}: {ex.Message}");
+            throw new AgentToolException(Loc.F("exec.241", url, ex.Message));
         }
         catch (IOException ex)
         {
-            throw new AgentToolException($"Ошибка чтения ответа {url}: {ex.Message}");
+            throw new AgentToolException(Loc.F("exec.242", url, ex.Message));
         }
     }
 
@@ -2884,7 +2885,7 @@ public sealed partial class AgentToolExecutor
     private string ExecuteReadSkill(AgentPreparedCall prepared)
     {
         var skill = SkillService.FindSkill(prepared.SkillId ?? "", _skillsDirectory)
-                    ?? throw new AgentToolException("Файл навыка не найден.");
+                    ?? throw new AgentToolException(Loc.T("exec.243"));
         return skill.Content;
     }
 
@@ -2896,23 +2897,23 @@ public sealed partial class AgentToolExecutor
         if (!string.IsNullOrEmpty(directory))
             Directory.CreateDirectory(directory);
         AtomicFile.WriteAllText(target, content);
-        return $"Файл записан: {GetDisplayPath(target)}\nСтрок: {SplitLines(content).Length}, " +
-               $"добавлено: {prepared.AddedLines}, удалено: {prepared.RemovedLines}";
+        return Loc.F("exec.244", GetDisplayPath(target), SplitLines(content).Length) +
+               Loc.F("exec.245", prepared.AddedLines, prepared.RemovedLines);
     }
 
     private string ExecuteEditFile(AgentPreparedCall prepared)
     {
         var target = prepared.ResolvedPath!;
         AtomicFile.WriteAllText(target, prepared.NewContent ?? "");
-        return $"Файл изменён: {GetDisplayPath(target)}\nДобавлено строк: {prepared.AddedLines}, " +
-               $"удалено строк: {prepared.RemovedLines}";
+        return Loc.F("exec.246", GetDisplayPath(target), prepared.AddedLines) +
+               Loc.F("exec.247", prepared.RemovedLines);
     }
 
     private string ExecuteDeleteFile(AgentPreparedCall prepared)
     {
         var target = prepared.ResolvedPath!;
         File.Delete(target);
-        return $"Файл удалён: {GetDisplayPath(target)}";
+        return Loc.F("exec.248", GetDisplayPath(target));
     }
 
     private string ExecuteGetFileInfo(AgentPreparedCall prepared)
@@ -2921,25 +2922,25 @@ public sealed partial class AgentToolExecutor
         var isFile = File.Exists(target);
         var isDirectory = Directory.Exists(target);
         if (!isFile && !isDirectory)
-            throw new AgentToolException($"Путь больше не существует: {target}");
+            throw new AgentToolException(Loc.F("exec.249", target));
 
         EnsureAllowed(target, isFile);
         FileSystemInfo info = isFile ? new FileInfo(target) : new DirectoryInfo(target);
         var builder = new StringBuilder();
-        builder.AppendLine($"Путь: {GetDisplayPath(target)}");
-        builder.AppendLine($"Тип: {GetFileTypeLabel(target, isDirectory)}");
+        builder.AppendLine(Loc.F("exec.250", GetDisplayPath(target)));
+        builder.AppendLine(Loc.F("exec.251", GetFileTypeLabel(target, isDirectory)));
         if (isFile)
         {
             var length = ((FileInfo)info).Length;
-            builder.AppendLine($"Размер: {FormatByteSize(length)} ({length} байт)");
+            builder.AppendLine(Loc.F("exec.252", FormatByteSize(length), length));
         }
         else
         {
-            builder.AppendLine("Размер: — (папка)");
+            builder.AppendLine(Loc.T("exec.253"));
             try
             {
                 var count = Directory.EnumerateFileSystemEntries(target).Count();
-                builder.AppendLine($"Элементов: {count}");
+                builder.AppendLine(Loc.F("exec.254", count));
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
@@ -2947,8 +2948,8 @@ public sealed partial class AgentToolExecutor
             }
         }
 
-        builder.AppendLine($"Создан: {info.CreationTime:yyyy-MM-dd HH:mm:ss}");
-        builder.AppendLine($"Изменён: {info.LastWriteTime:yyyy-MM-dd HH:mm:ss}");
+        builder.AppendLine(Loc.F("exec.255", info.CreationTime));
+        builder.AppendLine(Loc.F("exec.89", info.LastWriteTime));
         return builder.ToString().TrimEnd();
     }
 
@@ -2961,10 +2962,10 @@ public sealed partial class AgentToolExecutor
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            throw new AgentToolException($"Не удалось создать папку: {ex.Message}");
+            throw new AgentToolException(Loc.F("exec.256", ex.Message));
         }
 
-        return $"Папка создана: {GetDisplayPath(target)}";
+        return Loc.F("exec.257", GetDisplayPath(target));
     }
 
     private string ExecuteCopyFile(AgentPreparedCall prepared)
@@ -2974,18 +2975,18 @@ public sealed partial class AgentToolExecutor
         try
         {
             if (File.Exists(destination) && !prepared.Overwrite)
-                throw new AgentToolException($"Файл назначения уже существует: {destination}");
+                throw new AgentToolException(Loc.F("exec.258", destination));
             var directory = Path.GetDirectoryName(destination);
             if (!string.IsNullOrEmpty(directory))
                 Directory.CreateDirectory(directory);
             File.Copy(source, destination, prepared.Overwrite);
             var size = new FileInfo(destination).Length;
-            return $"Файл скопирован: {GetDisplayPath(source)} → {GetDisplayPath(destination)}\n" +
-                   $"Размер: {FormatByteSize(size)}";
+            return Loc.F("exec.259", GetDisplayPath(source), GetDisplayPath(destination)) +
+                   Loc.F("exec.260", FormatByteSize(size));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            throw new AgentToolException($"Не удалось скопировать файл: {ex.Message}");
+            throw new AgentToolException(Loc.F("exec.261", ex.Message));
         }
     }
 
@@ -3003,19 +3004,19 @@ public sealed partial class AgentToolExecutor
             if (isDirectory)
             {
                 if (File.Exists(destination) || Directory.Exists(destination))
-                    throw new AgentToolException($"Папка назначения уже существует: {destination}");
+                    throw new AgentToolException(Loc.F("exec.106", destination));
                 Directory.Move(source, destination);
-                return $"Папка перемещена: {GetDisplayPath(source)} → {GetDisplayPath(destination)}";
+                return Loc.F("exec.262", GetDisplayPath(source), GetDisplayPath(destination));
             }
 
             if (File.Exists(destination) && !prepared.Overwrite)
-                throw new AgentToolException($"Файл назначения уже существует: {destination}");
+                throw new AgentToolException(Loc.F("exec.258", destination));
             File.Move(source, destination, prepared.Overwrite);
-            return $"Файл перемещён: {GetDisplayPath(source)} → {GetDisplayPath(destination)}";
+            return Loc.F("exec.263", GetDisplayPath(source), GetDisplayPath(destination));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            throw new AgentToolException($"Не удалось переместить: {ex.Message}");
+            throw new AgentToolException(Loc.F("exec.264", ex.Message));
         }
     }
 
@@ -3023,12 +3024,12 @@ public sealed partial class AgentToolExecutor
     {
         var plans = prepared.BatchFileOperations ?? new List<BatchFileOperationPlan>();
         if (plans.Count == 0)
-            throw new AgentToolException("Не указаны операции для пакетного выполнения.");
+            throw new AgentToolException(Loc.T("exec.108"));
         if (plans.Count > MaxBatchFileOperations)
         {
             throw new AgentToolException(
-                $"Слишком много операций в одном вызове: {plans.Count}. Максимум — {MaxBatchFileOperations}; " +
-                "разбейте на части.");
+                Loc.F("exec.109", plans.Count, MaxBatchFileOperations) +
+                Loc.T("exec.110"));
         }
 
         var toolName = prepared.ToolName;
@@ -3057,7 +3058,7 @@ public sealed partial class AgentToolExecutor
                         AgentToolNames.BatchCopyFiles => ApplyBatchCopyFile(toolName, plan, dryRun, plannedTargets, ct),
                         AgentToolNames.BatchDeleteFiles => ApplyBatchDeleteFile(toolName, plan, dryRun, skipMissing, simulatedDeleted, ct),
                         AgentToolNames.BatchCreateDirectories => ApplyBatchCreateDirectory(toolName, plan, dryRun, plannedTargets, ct),
-                        _ => throw new AgentToolException($"Неизвестный пакетный инструмент: {toolName}.")
+                        _ => throw new AgentToolException(Loc.F("exec.129", toolName))
                     };
                 }
                 catch (OperationCanceledException)
@@ -3092,20 +3093,20 @@ public sealed partial class AgentToolExecutor
         var desc = DescribeBatchFileOperation(plan, toolName);
         var sourceExists = isDirectory ? Directory.Exists(source) : File.Exists(source);
         if (!sourceExists)
-            return BatchError($"{desc} — исходный путь не найден: {GetDisplayPath(source)}");
+            return BatchError(Loc.F("exec.265", desc, GetDisplayPath(source)));
 
         EnsureAllowedLocation(source);
         EnsureAllowed(source, isFile: !isDirectory);
         if (isDirectory && IsAllowedRootDirectory(source))
-            return BatchError($"{desc} — нельзя перемещать корневую разрешённую директорию.");
+            return BatchError(Loc.F("exec.266", desc));
         EnsureAllowedLocation(destination);
         EnsureAllowed(destination, isFile: !isDirectory);
         if (source.Equals(destination, StringComparison.OrdinalIgnoreCase))
-            return BatchError($"{desc} — исходный и конечный пути совпадают.");
+            return BatchError(Loc.F("exec.267", desc));
         if (isDirectory && IsUnderDirectory(destination, source))
-            return BatchError($"{desc} — нельзя переместить папку внутрь самой себя.");
+            return BatchError(Loc.F("exec.268", desc));
         if (!isDirectory && Directory.Exists(destination))
-            return BatchError($"{desc} — путь назначения указывает на директорию: {GetDisplayPath(destination)}");
+            return BatchError(Loc.F("exec.269", desc, GetDisplayPath(destination)));
 
         var mode = plan.ConflictMode;
         var destinationExists = File.Exists(destination)
@@ -3116,7 +3117,7 @@ public sealed partial class AgentToolExecutor
             if (mode == "skip")
             {
                 return BatchSkipped(
-                    $"{desc} — пропущено: путь назначения уже существует: {GetDisplayPath(destination)} (conflict=skip).",
+                    Loc.F("exec.270", desc, GetDisplayPath(destination)),
                     conflict: true);
             }
 
@@ -3125,14 +3126,14 @@ public sealed partial class AgentToolExecutor
                 if (isDirectory || Directory.Exists(destination))
                 {
                     return BatchError(
-                        $"{desc} — конфликт: существующую папку нельзя перезаписать при перемещении (conflict=overwrite).");
+                        Loc.F("exec.271", desc));
                 }
 
                 if (dryRun)
                 {
                     plannedTargets.Add(destination);
                     return BatchProcessed(
-                        $"{desc} — будет перезаписан файл назначения (conflict=overwrite).",
+                        Loc.F("exec.272", desc),
                         conflict: true);
                 }
 
@@ -3140,7 +3141,7 @@ public sealed partial class AgentToolExecutor
                 File.Move(source, destination, overwrite: true);
                 plannedTargets.Add(destination);
                 return BatchProcessed(
-                    $"{desc} — файл перемещён с перезаписью (conflict=overwrite).",
+                    Loc.F("exec.273", desc),
                     conflict: true);
             }
 
@@ -3151,7 +3152,7 @@ public sealed partial class AgentToolExecutor
                 {
                     plannedTargets.Add(unique);
                     return BatchProcessed(
-                        $"{desc} — конфликт: будет перемещено с новым именем: {GetDisplayPath(unique)} (conflict=rename).",
+                        Loc.F("exec.274", desc, GetDisplayPath(unique)),
                         conflict: true);
                 }
 
@@ -3160,18 +3161,18 @@ public sealed partial class AgentToolExecutor
                 else File.Move(source, unique, overwrite: false);
                 plannedTargets.Add(unique);
                 return BatchProcessed(
-                    $"{desc} — перемещено с новым именем: {GetDisplayPath(unique)} (conflict=rename).",
+                    Loc.F("exec.275", desc, GetDisplayPath(unique)),
                     conflict: true);
             }
 
             return BatchError(
-                $"{desc} — конфликт: путь назначения уже существует: {GetDisplayPath(destination)} (conflict=error).");
+                Loc.F("exec.276", desc, GetDisplayPath(destination)));
         }
 
         if (dryRun)
         {
             plannedTargets.Add(destination);
-            return BatchProcessed($"{desc} — будет выполнено.");
+            return BatchProcessed(Loc.F("exec.277", desc));
         }
 
         EnsureParentDirectory(destination);
@@ -3193,16 +3194,16 @@ public sealed partial class AgentToolExecutor
         var destination = plan.DestinationPath;
         var desc = DescribeBatchFileOperation(plan, toolName);
         if (!File.Exists(source))
-            return BatchError($"{desc} — исходный файл не найден: {GetDisplayPath(source)}");
+            return BatchError(Loc.F("exec.278", desc, GetDisplayPath(source)));
 
         EnsureAllowedLocation(source);
         EnsureAllowed(source, isFile: true);
         EnsureAllowedLocation(destination);
         EnsureAllowed(destination, isFile: true);
         if (Directory.Exists(destination))
-            return BatchError($"{desc} — путь назначения указывает на директорию: {GetDisplayPath(destination)}");
+            return BatchError(Loc.F("exec.269", desc, GetDisplayPath(destination)));
         if (source.Equals(destination, StringComparison.OrdinalIgnoreCase))
-            return BatchError($"{desc} — исходный и конечный пути совпадают.");
+            return BatchError(Loc.F("exec.267", desc));
 
         var mode = plan.ConflictMode;
         var destinationExists = File.Exists(destination) || plannedTargets.Contains(destination);
@@ -3211,7 +3212,7 @@ public sealed partial class AgentToolExecutor
             if (mode == "skip")
             {
                 return BatchSkipped(
-                    $"{desc} — пропущено: файл назначения уже существует: {GetDisplayPath(destination)} (conflict=skip).",
+                    Loc.F("exec.279", desc, GetDisplayPath(destination)),
                     conflict: true);
             }
 
@@ -3221,7 +3222,7 @@ public sealed partial class AgentToolExecutor
                 {
                     plannedTargets.Add(destination);
                     return BatchProcessed(
-                        $"{desc} — будет перезаписан файл назначения (conflict=overwrite).",
+                        Loc.F("exec.272", desc),
                         conflict: true);
                 }
 
@@ -3229,7 +3230,7 @@ public sealed partial class AgentToolExecutor
                 CopyFileWithCancellation(source, destination, overwrite: true, ct);
                 plannedTargets.Add(destination);
                 return BatchProcessed(
-                    $"{desc} — файл скопирован с перезаписью (conflict=overwrite).",
+                    Loc.F("exec.280", desc),
                     conflict: true);
             }
 
@@ -3240,7 +3241,7 @@ public sealed partial class AgentToolExecutor
                 {
                     plannedTargets.Add(unique);
                     return BatchProcessed(
-                        $"{desc} — конфликт: будет скопировано с новым именем: {GetDisplayPath(unique)} (conflict=rename).",
+                        Loc.F("exec.281", desc, GetDisplayPath(unique)),
                         conflict: true);
                 }
 
@@ -3248,24 +3249,24 @@ public sealed partial class AgentToolExecutor
                 CopyFileWithCancellation(source, unique, overwrite: false, ct);
                 plannedTargets.Add(unique);
                 return BatchProcessed(
-                    $"{desc} — скопировано с новым именем: {GetDisplayPath(unique)} (conflict=rename).",
+                    Loc.F("exec.282", desc, GetDisplayPath(unique)),
                     conflict: true);
             }
 
             return BatchError(
-                $"{desc} — конфликт: файл назначения уже существует: {GetDisplayPath(destination)} (conflict=error).");
+                Loc.F("exec.283", desc, GetDisplayPath(destination)));
         }
 
         if (dryRun)
         {
             plannedTargets.Add(destination);
-            return BatchProcessed($"{desc} — будет выполнено.");
+            return BatchProcessed(Loc.F("exec.277", desc));
         }
 
         EnsureParentDirectory(destination);
         CopyFileWithCancellation(source, destination, overwrite: false, ct);
         plannedTargets.Add(destination);
-        return BatchProcessed($"{desc} — файл скопирован.");
+        return BatchProcessed(Loc.F("exec.284", desc));
     }
 
     private BatchFileOperationOutcome ApplyBatchDeleteFile(
@@ -3281,7 +3282,7 @@ public sealed partial class AgentToolExecutor
         var desc = DescribeBatchFileOperation(plan, toolName);
         EnsureAllowedLocation(target);
         if (Directory.Exists(target))
-            return BatchError($"{desc} — delete_file удаляет только файлы, не директории.");
+            return BatchError(Loc.F("exec.285", desc));
         EnsureAllowed(target, isFile: true);
 
         if (!File.Exists(target) || simulatedDeleted.Contains(target))
@@ -3289,21 +3290,21 @@ public sealed partial class AgentToolExecutor
             if (skipMissing)
             {
                 return BatchSkipped(
-                    $"{desc} — пропущено: файл не найден: {GetDisplayPath(target)} (skip_missing).");
+                    Loc.F("exec.286", desc, GetDisplayPath(target)));
             }
 
-            return BatchError($"{desc} — файл не найден: {GetDisplayPath(target)}");
+            return BatchError(Loc.F("exec.287", desc, GetDisplayPath(target)));
         }
 
         if (dryRun)
         {
             simulatedDeleted.Add(target);
-            return BatchProcessed($"{desc} — будет удалён.");
+            return BatchProcessed(Loc.F("exec.288", desc));
         }
 
         File.Delete(target);
         simulatedDeleted.Add(target);
-        return BatchProcessed($"{desc} — файл удалён.");
+        return BatchProcessed(Loc.F("exec.289", desc));
     }
 
     private BatchFileOperationOutcome ApplyBatchCreateDirectory(
@@ -3327,7 +3328,7 @@ public sealed partial class AgentToolExecutor
             if (mode == "skip")
             {
                 return BatchSkipped(
-                    $"{desc} — пропущено: путь уже существует: {GetDisplayPath(target)} (conflict=skip).",
+                    Loc.F("exec.290", desc, GetDisplayPath(target)),
                     conflict: true);
             }
 
@@ -3338,14 +3339,14 @@ public sealed partial class AgentToolExecutor
                 {
                     plannedTargets.Add(unique);
                     return BatchProcessed(
-                        $"{desc} — конфликт: будет создана папка с новым именем: {GetDisplayPath(unique)} (conflict=rename).",
+                        Loc.F("exec.291", desc, GetDisplayPath(unique)),
                         conflict: true);
                 }
 
                 Directory.CreateDirectory(unique);
                 plannedTargets.Add(unique);
                 return BatchProcessed(
-                    $"{desc} — создана папка с новым именем: {GetDisplayPath(unique)} (conflict=rename).",
+                    Loc.F("exec.292", desc, GetDisplayPath(unique)),
                     conflict: true);
             }
 
@@ -3354,7 +3355,7 @@ public sealed partial class AgentToolExecutor
                 if (fileExists)
                 {
                     return BatchError(
-                        $"{desc} — конфликт: по пути уже существует файл, нельзя создать папку: " +
+                        Loc.F("exec.293", desc) +
                         $"{GetDisplayPath(target)} (conflict=overwrite).");
                 }
 
@@ -3362,24 +3363,24 @@ public sealed partial class AgentToolExecutor
                 if (dryRun)
                 {
                     return BatchProcessed(
-                        $"{desc} — папка уже существует, будет оставлена без изменений (conflict=overwrite).",
+                        Loc.F("exec.294", desc),
                         conflict: true);
                 }
 
                 Directory.CreateDirectory(target);
                 return BatchProcessed(
-                    $"{desc} — папка уже существует, оставлена без изменений (conflict=overwrite).",
+                    Loc.F("exec.295", desc),
                     conflict: true);
             }
 
             return BatchError(
-                $"{desc} — конфликт: путь уже существует: {GetDisplayPath(target)} (conflict=error).");
+                Loc.F("exec.296", desc, GetDisplayPath(target)));
         }
 
         if (dryRun)
         {
             plannedTargets.Add(target);
-            return BatchProcessed($"{desc} — будет создана.");
+            return BatchProcessed(Loc.F("exec.297", desc));
         }
 
         try
@@ -3388,11 +3389,11 @@ public sealed partial class AgentToolExecutor
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            throw new AgentToolException($"Не удалось создать папку: {ex.Message}");
+            throw new AgentToolException(Loc.F("exec.256", ex.Message));
         }
 
         plannedTargets.Add(target);
-        return BatchProcessed($"{desc} — папка создана.");
+        return BatchProcessed(Loc.F("exec.298", desc));
     }
 
     private static void EnsureParentDirectory(string destination)
@@ -3423,7 +3424,7 @@ public sealed partial class AgentToolExecutor
 
             ct.ThrowIfCancellationRequested();
             if (!overwrite && (File.Exists(destination) || Directory.Exists(destination)))
-                throw new IOException($"Файл назначения уже существует: {destination}");
+                throw new IOException(Loc.F("exec.258", destination));
 
             File.Move(tempPath, destination, overwrite);
             tempPath = "";
@@ -3466,7 +3467,7 @@ public sealed partial class AgentToolExecutor
             }
         }
 
-        throw new AgentToolException($"Не удалось подобрать уникальное имя для {fullPath}.");
+        throw new AgentToolException(Loc.F("exec.299", fullPath));
     }
 
     private static BatchFileOperationOutcome BatchError(string message) =>
@@ -3493,14 +3494,14 @@ public sealed partial class AgentToolExecutor
         var builder = new StringBuilder();
         builder.AppendLine(GetBatchFileOperationTitle(toolName));
         if (dryRun)
-            builder.AppendLine("Режим dry_run: изменения не вносились, показан только план.");
+            builder.AppendLine(Loc.T("exec.300"));
         builder.AppendLine(
-            $"Операций: {outcomes.Count} (успешно: {processed}, пропущено: {skipped}, " +
-            $"ошибок: {errors}, конфликтов: {conflicts})");
+            Loc.F("exec.301", outcomes.Count, processed, skipped) +
+            Loc.F("exec.302", errors, conflicts));
         if (toolName == AgentToolNames.BatchDeleteFiles)
             builder.AppendLine($"skip_missing: {(skipMissing ? "да" : "нет")}");
         else
-            builder.AppendLine($"Правило конфликтов: {conflictMode}");
+            builder.AppendLine(Loc.F("exec.303", conflictMode));
         builder.AppendLine();
 
         for (var i = 0; i < outcomes.Count; i++)
@@ -3508,9 +3509,9 @@ public sealed partial class AgentToolExecutor
             var outcome = outcomes[i];
             var label = outcome.Status switch
             {
-                BatchFileOperationStatus.Processed => dryRun ? "ПЛАН" : "OK",
-                BatchFileOperationStatus.Skipped => "ПРОПУЩЕНО",
-                _ => "ОШИБКА"
+                BatchFileOperationStatus.Processed => dryRun ? Loc.T("exec.304") : "OK",
+                BatchFileOperationStatus.Skipped => Loc.T("exec.305"),
+                _ => Loc.T("exec.306")
             };
             builder.AppendLine($"{i + 1}. {label}: {outcome.Message}");
         }
@@ -3520,11 +3521,11 @@ public sealed partial class AgentToolExecutor
 
     private static string GetBatchFileOperationTitle(string toolName) => toolName switch
     {
-        AgentToolNames.BatchMoveFiles => "Пакетное перемещение файлов",
-        AgentToolNames.BatchCopyFiles => "Пакетное копирование файлов",
-        AgentToolNames.BatchDeleteFiles => "Пакетное удаление файлов",
-        AgentToolNames.BatchCreateDirectories => "Пакетное создание папок",
-        _ => "Пакетная файловая операция"
+        AgentToolNames.BatchMoveFiles => Loc.T("exec.307"),
+        AgentToolNames.BatchCopyFiles => Loc.T("exec.308"),
+        AgentToolNames.BatchDeleteFiles => Loc.T("exec.309"),
+        AgentToolNames.BatchCreateDirectories => Loc.T("exec.310"),
+        _ => Loc.T("exec.311")
     };
 
     private string ExecuteListArchive(AgentPreparedCall prepared)
@@ -3541,13 +3542,13 @@ public sealed partial class AgentToolExecutor
             {
                 if (shown >= MaxArchiveListEntries)
                 {
-                    lines.Add($"… (показано не более {MaxArchiveListEntries} элементов)");
+                    lines.Add(Loc.F("exec.312", MaxArchiveListEntries));
                     break;
                 }
 
                 if (entry.IsDirectory)
                 {
-                    lines.Add($"{entry.Name} (папка)");
+                    lines.Add(Loc.F("exec.313", entry.Name));
                 }
                 else
                 {
@@ -3559,30 +3560,30 @@ public sealed partial class AgentToolExecutor
             }
 
             if (lines.Count == 0)
-                return $"Архив {GetDisplayPath(target)} пуст.";
+                return Loc.F("exec.314", GetDisplayPath(target));
 
             var builder = new StringBuilder();
-            builder.AppendLine($"Архив: {GetDisplayPath(target)}");
-            builder.AppendLine($"Элементов: {entries.Count}, общий размер: {FormatByteSize(totalBytes)}");
+            builder.AppendLine(Loc.F("exec.164", GetDisplayPath(target)));
+            builder.AppendLine(Loc.F("exec.315", entries.Count, FormatByteSize(totalBytes)));
             foreach (var line in lines)
                 builder.AppendLine(line);
             return builder.ToString().TrimEnd();
         }
         catch (InvalidDataException ex)
         {
-            throw new AgentToolException($"Не удалось открыть архив: {ex.Message}");
+            throw new AgentToolException(Loc.F("exec.162", ex.Message));
         }
         catch (EndOfStreamException ex)
         {
-            throw new AgentToolException($"Не удалось открыть архив: {ex.Message}");
+            throw new AgentToolException(Loc.F("exec.162", ex.Message));
         }
         catch (SharpCompressException ex)
         {
-            throw new AgentToolException($"Не удалось открыть архив: {ex.Message}");
+            throw new AgentToolException(Loc.F("exec.162", ex.Message));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            throw new AgentToolException($"Не удалось прочитать архив: {ex.Message}");
+            throw new AgentToolException(Loc.F("exec.163", ex.Message));
         }
     }
 
@@ -3609,7 +3610,7 @@ public sealed partial class AgentToolExecutor
                 }
 
                 if (!prepared.Overwrite && File.Exists(plan.FullPath))
-                    throw new AgentToolException($"Файл уже существует: {plan.FullPath}");
+                    throw new AgentToolException(Loc.F("exec.316", plan.FullPath));
 
                 var directory = Path.GetDirectoryName(plan.FullPath);
                 if (!string.IsNullOrEmpty(directory))
@@ -3624,24 +3625,24 @@ public sealed partial class AgentToolExecutor
                 extractedFiles++;
             }
 
-            return $"Архив распакован: {GetDisplayPath(archivePath)} → {GetDisplayPath(destinationRoot)}\n" +
-                   $"Файлов: {extractedFiles}, папок: {extractedDirectories}";
+            return Loc.F("exec.317", GetDisplayPath(archivePath), GetDisplayPath(destinationRoot)) +
+                   Loc.F("exec.166", extractedFiles, extractedDirectories);
         }
         catch (InvalidDataException ex)
         {
-            throw new AgentToolException($"Не удалось распаковать архив: {ex.Message}");
+            throw new AgentToolException(Loc.F("exec.318", ex.Message));
         }
         catch (EndOfStreamException ex)
         {
-            throw new AgentToolException($"Не удалось открыть архив: {ex.Message}");
+            throw new AgentToolException(Loc.F("exec.162", ex.Message));
         }
         catch (SharpCompressException ex)
         {
-            throw new AgentToolException($"Не удалось распаковать архив: {ex.Message}");
+            throw new AgentToolException(Loc.F("exec.318", ex.Message));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            throw new AgentToolException($"Не удалось распаковать архив: {ex.Message}");
+            throw new AgentToolException(Loc.F("exec.318", ex.Message));
         }
     }
 
@@ -3655,12 +3656,12 @@ public sealed partial class AgentToolExecutor
         var dryRun = prepared.DryRun;
 
         if (archivePaths.Count == 0)
-            throw new AgentToolException("Не указаны архивы для пакетной распаковки.");
+            throw new AgentToolException(Loc.T("exec.319"));
         if (archivePaths.Count > MaxBatchArchives)
         {
             throw new AgentToolException(
-                $"Слишком много архивов в одном вызове: {archivePaths.Count}. Максимум — {MaxBatchArchives}; " +
-                "разбейте распаковку на части.");
+                Loc.F("exec.180", archivePaths.Count, MaxBatchArchives) +
+                Loc.T("exec.181"));
         }
 
         var preScans = new List<BatchArchivePreScan>(archivePaths.Count);
@@ -3676,8 +3677,8 @@ public sealed partial class AgentToolExecutor
             if (batchTotalBytes > MaxBatchTotalBytes)
             {
                 throw new AgentToolException(
-                    $"Суммарный размер архивов в батче превышает {FormatByteSize(MaxBatchTotalBytes)}. " +
-                    "Разбейте распаковку на части.");
+                    Loc.F("exec.320", FormatByteSize(MaxBatchTotalBytes)) +
+                    Loc.T("exec.321"));
             }
         }
 
@@ -3739,7 +3740,7 @@ public sealed partial class AgentToolExecutor
             }
             catch (Exception ex)
             {
-                outcome.Error = ex is AgentToolException ? ex.Message : $"ошибка: {ex.Message}";
+                outcome.Error = ex is AgentToolException ? ex.Message : Loc.F("exec.130", ex.Message);
             }
 
             outcomes.Add(outcome);
@@ -3763,13 +3764,13 @@ public sealed partial class AgentToolExecutor
             ct.ThrowIfCancellationRequested();
             if (!File.Exists(archivePath))
             {
-                result.Error = "архив не найден";
+                result.Error = Loc.T("exec.322");
                 return result;
             }
 
             if (!OpenedArchive.IsSupportedArchiveExtension(archivePath))
             {
-                result.Error = "поддерживаются только .zip и .7z архивы";
+                result.Error = Loc.T("exec.323");
                 return result;
             }
 
@@ -3781,14 +3782,14 @@ public sealed partial class AgentToolExecutor
                 if (string.IsNullOrEmpty(entry.Name)) continue;
                 if (!string.IsNullOrWhiteSpace(entry.LinkTarget))
                 {
-                    result.Error = "архив содержит символическую ссылку; распаковка не поддерживается";
+                    result.Error = Loc.T("exec.324");
                     return result;
                 }
 
                 result.EntryCount++;
                 if (result.EntryCount > MaxArchiveEntries)
                 {
-                    result.Error = $"слишком много элементов в архиве (максимум {MaxArchiveEntries})";
+                    result.Error = Loc.F("exec.325", MaxArchiveEntries);
                     return result;
                 }
 
@@ -3803,7 +3804,7 @@ public sealed partial class AgentToolExecutor
                     if (result.TotalBytes > MaxArchiveTotalBytes)
                     {
                         result.Error =
-                            $"суммарный размер распакованных файлов превышает {FormatByteSize(MaxArchiveTotalBytes)}";
+                            Loc.F("exec.326", FormatByteSize(MaxArchiveTotalBytes));
                         return result;
                     }
                 }
@@ -3823,19 +3824,19 @@ public sealed partial class AgentToolExecutor
         }
         catch (InvalidDataException ex)
         {
-            result.Error = $"не удалось открыть архив: {ex.Message}";
+            result.Error = Loc.F("exec.327", ex.Message);
         }
         catch (EndOfStreamException ex)
         {
-            result.Error = $"не удалось открыть архив: {ex.Message}";
+            result.Error = Loc.F("exec.327", ex.Message);
         }
         catch (SharpCompressException ex)
         {
-            result.Error = $"не удалось открыть архив: {ex.Message}";
+            result.Error = Loc.F("exec.327", ex.Message);
         }
         catch (Exception ex)
         {
-            result.Error = $"не удалось прочитать архив: {ex.Message}";
+            result.Error = Loc.F("exec.328", ex.Message);
         }
 
         return result;
@@ -3864,20 +3865,20 @@ public sealed partial class AgentToolExecutor
             if (!string.IsNullOrWhiteSpace(entry.LinkTarget))
             {
                 throw new AgentToolException(
-                    "Архив содержит символическую ссылку; распаковка таких архивов не поддерживается.");
+                    Loc.T("exec.156"));
             }
 
             if (!TryGetArchiveEntrySegments(entry.Name, out var segments))
             {
                 throw new AgentToolException(
-                    $"Архив содержит недопустимый путь (Zip Slip): {entry.Name}");
+                    Loc.F("exec.157", entry.Name));
             }
 
             var isDirectory = entry.IsDirectory;
             if (tempEntries.Count >= MaxArchiveEntries)
             {
                 throw new AgentToolException(
-                    $"В архиве слишком много элементов (максимум {MaxArchiveEntries}).");
+                    Loc.F("exec.158", MaxArchiveEntries));
             }
 
             rootSet.Add(segments[0]);
@@ -3932,7 +3933,7 @@ public sealed partial class AgentToolExecutor
             if (!TryResolveArchiveEntryTarget(destinationRoot, relativePath, out var fullPath))
             {
                 throw new AgentToolException(
-                    $"Архив содержит недопустимый путь (Zip Slip): {item.Name}");
+                    Loc.F("exec.157", item.Name));
             }
 
             if (fullPath.Equals(destinationRoot, StringComparison.OrdinalIgnoreCase))
@@ -3942,7 +3943,7 @@ public sealed partial class AgentToolExecutor
             if (plan.Entries.Count >= MaxArchiveEntries)
             {
                 throw new AgentToolException(
-                    $"В архиве слишком много элементов (максимум {MaxArchiveEntries}).");
+                    Loc.F("exec.158", MaxArchiveEntries));
             }
 
             if (item.IsDirectory)
@@ -3956,7 +3957,7 @@ public sealed partial class AgentToolExecutor
                 if (plan.TotalBytes > MaxArchiveTotalBytes)
                 {
                     throw new AgentToolException(
-                        $"Суммарный размер распакованных файлов превышает {FormatByteSize(MaxArchiveTotalBytes)}.");
+                        Loc.F("exec.159", FormatByteSize(MaxArchiveTotalBytes)));
                 }
             }
 
@@ -3994,13 +3995,13 @@ public sealed partial class AgentToolExecutor
                     if (File.Exists(entry.FullPath))
                     {
                         throw new AgentToolException(
-                            $"По пути папки существует файл: {GetDisplayPath(entry.FullPath)}");
+                            Loc.F("exec.161", GetDisplayPath(entry.FullPath)));
                     }
 
                     if (!localTargets.Add(entry.FullPath))
                     {
                         throw new AgentToolException(
-                            $"Конфликт имён: {GetDisplayPath(entry.FullPath)} уже существует (conflict=error).");
+                            Loc.F("exec.329", GetDisplayPath(entry.FullPath)));
                     }
 
                     continue;
@@ -4012,7 +4013,7 @@ public sealed partial class AgentToolExecutor
                     || !localTargets.Add(entry.FullPath))
                 {
                     throw new AgentToolException(
-                        $"Конфликт имён: {GetDisplayPath(entry.FullPath)} уже существует (conflict=error).");
+                        Loc.F("exec.329", GetDisplayPath(entry.FullPath)));
                 }
             }
         }
@@ -4039,7 +4040,7 @@ public sealed partial class AgentToolExecutor
                         }
 
                         throw new AgentToolException(
-                            $"По пути папки существует файл: {GetDisplayPath(entryPlan.FullPath)}");
+                            Loc.F("exec.161", GetDisplayPath(entryPlan.FullPath)));
                     }
 
                     if (!dryRun)
@@ -4069,13 +4070,13 @@ public sealed partial class AgentToolExecutor
                         if (Directory.Exists(target))
                         {
                             throw new AgentToolException(
-                                $"По пути файла находится папка: {GetDisplayPath(target)}");
+                                Loc.F("exec.330", GetDisplayPath(target)));
                         }
                     }
                     else
                     {
                         throw new AgentToolException(
-                            $"Конфликт имён: {GetDisplayPath(target)} уже существует (conflict=error).");
+                            Loc.F("exec.329", GetDisplayPath(target)));
                     }
                 }
 
@@ -4117,7 +4118,7 @@ public sealed partial class AgentToolExecutor
             }
         }
 
-        throw new AgentToolException($"Не удалось подобрать уникальное имя для {fullPath}.");
+        throw new AgentToolException(Loc.F("exec.299", fullPath));
     }
 
     private static void CopyStreamWithCancellation(Stream input, Stream output, CancellationToken ct)
@@ -4150,51 +4151,51 @@ public sealed partial class AgentToolExecutor
 
         var builder = new StringBuilder();
         if (dryRun)
-            builder.AppendLine("Режим dry_run: изменения не вносились, показан только план.");
-        builder.AppendLine($"Обработано архивов: {outcomes.Count} (успешно: {successCount}, ошибок: {errorCount})");
+            builder.AppendLine(Loc.T("exec.300"));
+        builder.AppendLine(Loc.F("exec.331", outcomes.Count, successCount, errorCount));
         builder.AppendLine(dryRun
-            ? $"Файлов (план): {processed}, пропущено: {skipped}, переименовано: {renamed}, конфликтов: {conflicts}"
-            : $"Файлов распаковано: {processed}, пропущено: {skipped}, переименовано: {renamed}, конфликтов: {conflicts}");
-        builder.AppendLine($"Назначение: {GetDisplayPath(destinationRoot)}");
+            ? Loc.F("exec.332", processed, skipped, renamed, conflicts)
+            : Loc.F("exec.333", processed, skipped, renamed, conflicts));
+        builder.AppendLine(Loc.F("exec.165", GetDisplayPath(destinationRoot)));
         builder.AppendLine(
-            $"Флаги: flatten={(flatten ? "true" : "false")}, " +
+            Loc.F("exec.334", (flatten ? "true" : "false")) +
             $"strip_single_root={(stripSingleRoot ? "true" : "false")}, conflict={conflictMode}");
-        builder.AppendLine($"Общий размер файлов: {FormatByteSize(totalBytes)}");
-        builder.AppendLine("По архивам:");
+        builder.AppendLine(Loc.F("exec.335", FormatByteSize(totalBytes)));
+        builder.AppendLine(Loc.T("exec.336"));
 
         foreach (var outcome in outcomes)
         {
             var name = GetDisplayPath(outcome.ArchivePath);
             if (outcome.Error is not null)
             {
-                builder.AppendLine($"✕ {name} — ошибка: {outcome.Error}");
+                builder.AppendLine(Loc.F("exec.337", name, outcome.Error));
                 continue;
             }
 
             var details = new StringBuilder();
-            details.Append(dryRun ? "к плану: " : "распаковано: ").Append(outcome.ProcessedFiles);
+            details.Append(dryRun ? Loc.T("exec.338") : Loc.T("exec.339")).Append(outcome.ProcessedFiles);
             if (outcome.SkippedFiles > 0)
-                details.Append(", пропущено: ").Append(outcome.SkippedFiles);
+                details.Append(Loc.T("exec.340")).Append(outcome.SkippedFiles);
             if (outcome.RenamedFiles > 0)
-                details.Append(", переименовано: ").Append(outcome.RenamedFiles);
+                details.Append(Loc.T("exec.341")).Append(outcome.RenamedFiles);
             if (outcome.ConflictCount > 0)
-                details.Append(", конфликтов: ").Append(outcome.ConflictCount);
-            details.Append(", файлов в архиве: ").Append(outcome.FileCount);
+                details.Append(Loc.T("exec.342")).Append(outcome.ConflictCount);
+            details.Append(Loc.T("exec.343")).Append(outcome.FileCount);
             if (outcome.StrippedRoot is not null)
             {
-                details.Append($", срезана корневая папка «{outcome.StrippedRoot}»");
+                details.Append(Loc.F("exec.344", outcome.StrippedRoot));
             }
             else
             {
                 if (outcome.RootFolders.Count > 0)
                 {
-                    details.Append(", корневые папки: ")
+                    details.Append(Loc.T("exec.345"))
                         .Append(string.Join(", ", outcome.RootFolders.Take(5)));
                     if (outcome.RootFolders.Count > 5)
-                        details.Append($" и ещё {outcome.RootFolders.Count - 5}");
+                        details.Append(Loc.F("exec.346", outcome.RootFolders.Count - 5));
                 }
                 if (outcome.RootFileCount > 0)
-                    details.Append(", файлов в корне: ").Append(outcome.RootFileCount);
+                    details.Append(Loc.T("exec.347")).Append(outcome.RootFileCount);
             }
             builder.AppendLine($"• {name} — {details}");
         }
@@ -4230,7 +4231,7 @@ public sealed partial class AgentToolExecutor
                 }
 
                 if (!File.Exists(plan.FullPath))
-                    throw new AgentToolException($"Файл не найден: {plan.FullPath}");
+                    throw new AgentToolException(Loc.F("exec.11", plan.FullPath));
                 var entry = archive.CreateEntry(plan.EntryName, CompressionLevel.Optimal);
                 try
                 {
@@ -4248,8 +4249,8 @@ public sealed partial class AgentToolExecutor
             }
 
             var size = new FileInfo(archivePath).Length;
-            return $"Архив создан: {GetDisplayPath(archivePath)}\n" +
-                   $"Элементов: {count}, размер: {FormatByteSize(size)}";
+            return Loc.F("exec.348", GetDisplayPath(archivePath)) +
+                   Loc.F("exec.349", count, FormatByteSize(size));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
         {
@@ -4265,7 +4266,7 @@ public sealed partial class AgentToolExecutor
                 }
             }
 
-            throw new AgentToolException($"Не удалось создать архив: {ex.Message}");
+            throw new AgentToolException(Loc.F("exec.350", ex.Message));
         }
     }
 
@@ -4275,59 +4276,59 @@ public sealed partial class AgentToolExecutor
         var display = GetDisplayPath(target);
         if (prepared.VisionUnsupported || !_supportsVision)
         {
-            return "Модель не поддерживает просмотр изображений (Vision отключён в настройках активного профиля). " +
-                   $"Файл «{display}» не передан модели.";
+            return Loc.T("exec.351") +
+                   Loc.F("exec.352", display);
         }
 
         try
         {
             var info = new FileInfo(target);
             if (!info.Exists)
-                throw new AgentToolException($"Файл не найден: {target}");
+                throw new AgentToolException(Loc.F("exec.11", target));
             if (info.Length <= 0)
-                throw new AgentToolException("Файл изображения пуст.");
+                throw new AgentToolException(Loc.T("exec.202"));
             if (info.Length > AttachmentService.MaxImageBytes)
-                throw new AgentToolException($"Изображение слишком большое: {FormatByteSize(info.Length)}.");
+                throw new AgentToolException(Loc.F("exec.353", FormatByteSize(info.Length)));
             if (!AttachmentService.TryGetImageMimeType(target, out var mime))
-                throw new AgentToolException("Формат изображения не поддерживается.");
+                throw new AgentToolException(Loc.T("exec.354"));
 
             var data = File.ReadAllBytes(target);
             if (!AttachmentService.LooksLikeImage(data, Path.GetExtension(target)))
-                throw new AgentToolException("Файл не является корректным изображением.");
+                throw new AgentToolException(Loc.T("exec.355"));
 
-            return $"Изображение прочитано: {display}\nТип: {mime}\n" +
-                   $"Размер: {FormatByteSize(data.Length)}\nИзображение передано модели для анализа.";
+            return Loc.F("exec.356", display, mime) +
+                   Loc.F("exec.357", FormatByteSize(data.Length));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            throw new AgentToolException($"Не удалось прочитать изображение: {ex.Message}");
+            throw new AgentToolException(Loc.F("exec.358", ex.Message));
         }
     }
 
     private static string FormatByteSize(long size)
     {
-        if (size < 1024) return $"{size} Б";
-        if (size < 1024L * 1024) return $"{size / 1024.0:0.#} КБ";
-        if (size < 1024L * 1024 * 1024) return $"{size / (1024.0 * 1024):0.#} МБ";
-        return $"{size / (1024.0 * 1024 * 1024):0.#} ГБ";
+        if (size < 1024) return Loc.F("exec.359", size);
+        if (size < 1024L * 1024) return Loc.F("exec.360", size / 1024.0);
+        if (size < 1024L * 1024 * 1024) return Loc.F("exec.361", size / (1024.0 * 1024));
+        return Loc.F("exec.362", size / (1024.0 * 1024 * 1024));
     }
 
     private static string GetFileTypeLabel(string path, bool isDirectory)
     {
-        if (isDirectory) return "Папка";
+        if (isDirectory) return Loc.T("exec.363");
         if (AttachmentService.TryGetImageMimeType(path, out var mime))
-            return $"Изображение ({mime})";
+            return Loc.F("exec.364", mime);
         var extension = Path.GetExtension(path);
-        if (string.IsNullOrWhiteSpace(extension)) return "Файл";
-        if (extension.Equals(".zip", StringComparison.OrdinalIgnoreCase)) return "Архив ZIP";
-        if (extension.Equals(".7z", StringComparison.OrdinalIgnoreCase)) return "Архив 7Z";
-        return $"Файл ({extension.TrimStart('.').ToUpperInvariant()})";
+        if (string.IsNullOrWhiteSpace(extension)) return Loc.T("exec.365");
+        if (extension.Equals(".zip", StringComparison.OrdinalIgnoreCase)) return Loc.T("exec.366");
+        if (extension.Equals(".7z", StringComparison.OrdinalIgnoreCase)) return Loc.T("exec.367");
+        return Loc.F("exec.368", extension.TrimStart('.').ToUpperInvariant());
     }
 
     private static void EnsureSupportedArchiveExtension(string path)
     {
         if (!OpenedArchive.IsSupportedArchiveExtension(path))
-            throw new AgentToolException("Поддерживаются только .zip и .7z архивы.");
+            throw new AgentToolException(Loc.T("exec.1"));
     }
 
     private static bool LooksLikeImageFile(string path)
@@ -4449,13 +4450,13 @@ public sealed partial class AgentToolExecutor
         ref long totalBytes)
     {
         if (entries.Count >= MaxArchiveEntries)
-            throw new AgentToolException($"В архиве слишком много элементов (максимум {MaxArchiveEntries}).");
+            throw new AgentToolException(Loc.F("exec.158", MaxArchiveEntries));
 
         var normalizedName = entryName.Replace('\\', '/');
         if (isDirectory && !normalizedName.EndsWith('/'))
             normalizedName += "/";
         if (!seenNames.Add(normalizedName))
-            throw new AgentToolException($"Дублирующееся имя в архиве: {normalizedName}");
+            throw new AgentToolException(Loc.F("exec.369", normalizedName));
 
         if (isDirectory)
         {
@@ -4468,7 +4469,7 @@ public sealed partial class AgentToolExecutor
             if (totalBytes > MaxArchiveTotalBytes)
             {
                 throw new AgentToolException(
-                    $"Суммарный размер файлов превышает {FormatByteSize(MaxArchiveTotalBytes)}.");
+                    Loc.F("exec.370", FormatByteSize(MaxArchiveTotalBytes)));
             }
         }
 
@@ -4499,7 +4500,7 @@ public sealed partial class AgentToolExecutor
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            throw new AgentToolException($"Не удалось прочитать папку {GetDisplayPath(directory)}: {ex.Message}");
+            throw new AgentToolException(Loc.F("exec.371", GetDisplayPath(directory), ex.Message));
         }
 
         foreach (var child in children)
@@ -4577,8 +4578,8 @@ public sealed partial class AgentToolExecutor
             return _allowedFiles[0];
 
         throw new AgentToolException(
-            "Не заданы разрешённые директории. Добавьте рабочую папку в Настройках → Агент и навыки " +
-            "или в контексте текущего чата.");
+            Loc.T("exec.372") +
+            Loc.T("exec.373"));
     }
 
     private List<string> GetResolutionRoots()
@@ -4600,7 +4601,7 @@ public sealed partial class AgentToolExecutor
     private string ResolvePath(string rawPath)
     {
         if (string.IsNullOrWhiteSpace(rawPath))
-            throw new AgentToolException("Путь не указан.");
+            throw new AgentToolException(Loc.T("exec.374"));
 
         var trimmed = rawPath.Trim().Trim('"');
         try
@@ -4625,7 +4626,7 @@ public sealed partial class AgentToolExecutor
         }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
         {
-            throw new AgentToolException($"Некорректный путь: {rawPath}");
+            throw new AgentToolException(Loc.F("exec.375", rawPath));
         }
     }
 
@@ -4635,7 +4636,7 @@ public sealed partial class AgentToolExecutor
         if (isFile && _includePatterns.Count > 0 && !IsIncluded(fullPath, relativeRoot))
         {
             throw new AgentToolException(
-                $"Файл не соответствует правилам включения — {fullPath}");
+                Loc.F("exec.376", fullPath));
         }
     }
 
@@ -4646,7 +4647,7 @@ public sealed partial class AgentToolExecutor
         if (root is null && !exactAllowedFile)
         {
             throw new AgentToolException(
-                $"Доступ запрещён: путь вне разрешённых директорий — {fullPath}");
+                Loc.F("exec.377", fullPath));
         }
 
         var relativeRoot = root ?? Path.GetDirectoryName(fullPath) ?? fullPath;
@@ -4656,7 +4657,7 @@ public sealed partial class AgentToolExecutor
             if (MatchesPathPattern(fullPath, relativePath, pattern))
             {
                 throw new AgentToolException(
-                    $"Доступ запрещён: путь попадает под исключение «{pattern}» — {fullPath}");
+                    Loc.F("exec.378", pattern, fullPath));
             }
         }
 
@@ -4839,13 +4840,13 @@ public sealed partial class AgentToolExecutor
             });
 
             if (document.RootElement.ValueKind != JsonValueKind.Object)
-                throw new AgentToolException("Аргументы инструмента должны быть JSON-объектом.");
+                throw new AgentToolException(Loc.T("exec.379"));
 
             return document.RootElement.Clone();
         }
         catch (JsonException ex)
         {
-            throw new AgentToolException($"Некорректные аргументы инструмента: {ex.Message}");
+            throw new AgentToolException(Loc.F("exec.380", ex.Message));
         }
     }
 
@@ -4863,10 +4864,10 @@ public sealed partial class AgentToolExecutor
     {
         var value = GetOptionalString(args, names);
         if (value is null)
-            throw new AgentToolException($"Не указан обязательный параметр {names[0]}.");
+            throw new AgentToolException(Loc.F("exec.381", names[0]));
 
         if (!allowEmpty && value.Length == 0)
-            throw new AgentToolException($"Параметр {names[0]} не может быть пустым.");
+            throw new AgentToolException(Loc.F("exec.382", names[0]));
 
         return value;
     }
@@ -4929,11 +4930,11 @@ public sealed partial class AgentToolExecutor
         {
             var length = new FileInfo(path).Length;
             if (length > 8 * 1024 * 1024)
-                throw new AgentToolException("Файл слишком большой для чтения инструментом (более 8 МБ).");
+                throw new AgentToolException(Loc.T("exec.383"));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            throw new AgentToolException($"Не удалось получить доступ к файлу: {ex.Message}");
+            throw new AgentToolException(Loc.F("exec.384", ex.Message));
         }
     }
 
@@ -4944,12 +4945,12 @@ public sealed partial class AgentToolExecutor
             var data = File.ReadAllBytes(path);
             var text = Attachment.DecodeText(data);
             if (text is null)
-                throw new AgentToolException("Файл не является текстовым (бинарные данные или неподдерживаемая кодировка).");
+                throw new AgentToolException(Loc.T("exec.385"));
             return text;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            throw new AgentToolException($"Не удалось прочитать файл: {ex.Message}");
+            throw new AgentToolException(Loc.F("exec.386", ex.Message));
         }
     }
 
@@ -5011,15 +5012,15 @@ public sealed partial class AgentToolExecutor
 
     private static string FormatEntry(string path, long size)
     {
-        if (size < 1024) return $"{path} ({size} Б)";
-        if (size < 1024 * 1024) return $"{path} ({size / 1024.0:0.#} КБ)";
-        return $"{path} ({size / (1024.0 * 1024.0):0.#} МБ)";
+        if (size < 1024) return Loc.F("exec.387", path, size);
+        if (size < 1024 * 1024) return Loc.F("exec.388", path, size / 1024.0);
+        return Loc.F("exec.389", path, size / (1024.0 * 1024.0));
     }
 
     private static string Truncate(string value, int maxChars)
     {
         if (value.Length <= maxChars) return value;
         var cut = Math.Max(0, maxChars - 40);
-        return value[..cut] + "\n… (результат сокращён)";
+        return value[..cut] + Loc.T("exec.390");
     }
 }

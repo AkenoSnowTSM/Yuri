@@ -7,6 +7,7 @@ using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
+using Yuri.Localization;
 using Yuri.Models;
 using Yuri.Styles;
 
@@ -108,7 +109,7 @@ public sealed class MessageAttachmentsView : StackPanel
 
         AutomationProperties.SetAutomationId(button, "Message.Attachment.Image");
         AutomationProperties.SetName(button, attachment.FileName);
-        ToolTip.SetTip(button, "Открыть изображение");
+        ToolTip.SetTip(button, Loc.T("message.open_image"));
 
         button.PointerEntered += (_, _) => frame.BorderBrush = AppTheme.AccentHoverBrush;
         button.PointerExited += (_, _) => frame.BorderBrush = Brushes.Transparent;

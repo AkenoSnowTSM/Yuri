@@ -13,6 +13,7 @@ using Avalonia.Input;
 using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Yuri.Localization;
 using Yuri.Models;
 using Yuri.Styles;
 
@@ -166,7 +167,7 @@ public sealed class ToolStepPanel : StackPanel
 
         var title = new TextBlock
         {
-            Text = "Требуется подтверждение",
+            Text = Loc.T("tool.confirm.title"),
             Foreground = AppTheme.AccentBrush,
             FontSize = 12,
             FontWeight = FontWeight.SemiBold
@@ -199,7 +200,7 @@ public sealed class ToolStepPanel : StackPanel
         var hasDiff = !string.IsNullOrWhiteSpace(diff);
         var previewLabel = new TextBlock
         {
-            Text = hasDiff ? "Предпросмотр изменений" : "Параметры",
+            Text = hasDiff ? Loc.T("tool.confirm.preview_diff") : Loc.T("tool.confirm.preview_params"),
             Foreground = AppTheme.SecondaryForeground,
             FontSize = 11,
             FontWeight = FontWeight.SemiBold
@@ -237,7 +238,7 @@ public sealed class ToolStepPanel : StackPanel
 
         var rejectButton = new Button
         {
-            Content = "Отклонить",
+            Content = Loc.T("tool.confirm.reject"),
             FontSize = 12,
             Padding = new Thickness(10, 4)
         };
@@ -247,7 +248,7 @@ public sealed class ToolStepPanel : StackPanel
 
         var allowButton = new Button
         {
-            Content = "Разрешить",
+            Content = Loc.T("tool.confirm.allow"),
             FontSize = 12,
             Padding = new Thickness(10, 4)
         };
@@ -363,7 +364,7 @@ public sealed class ToolStepPanel : StackPanel
         {
             panel.Children.Add(new TextBlock
             {
-                Text = $"… (ещё {lines.Length - max} строк)",
+                Text = Loc.F("tool.diff_more_lines", lines.Length - max),
                 Foreground = AppTheme.SecondaryForeground,
                 FontSize = 11
             });
@@ -380,18 +381,18 @@ public sealed class ToolStepPanel : StackPanel
     private void RebuildBody()
     {
         _bodyContent.Children.Clear();
-        _bodyContent.Children.Add(CreateSectionLabel("Параметры"));
+        _bodyContent.Children.Add(CreateSectionLabel(Loc.T("tool.section.params")));
         _bodyContent.Children.Add(CreateCodeBlock(FormatArguments(_step.Arguments)));
 
-        _bodyContent.Children.Add(CreateSectionLabel("Результат"));
+        _bodyContent.Children.Add(CreateSectionLabel(Loc.T("tool.section.result")));
         var resultText = _step.Result;
         if (string.IsNullOrWhiteSpace(resultText))
         {
             resultText = _step.Status switch
             {
-                AgentToolStatus.Running or AgentToolStatus.Pending => "Выполняется...",
-                AgentToolStatus.Rejected => "Отклонено пользователем.",
-                AgentToolStatus.Cancelled => "Действие отменено.",
+                AgentToolStatus.Running or AgentToolStatus.Pending => Loc.T("tool.status.running"),
+                AgentToolStatus.Rejected => Loc.T("tool.status.rejected"),
+                AgentToolStatus.Cancelled => Loc.T("tool.status.cancelled"),
                 _ => "—"
             };
         }
@@ -400,7 +401,7 @@ public sealed class ToolStepPanel : StackPanel
 
         if (!string.IsNullOrWhiteSpace(_step.Diff))
         {
-            _bodyContent.Children.Add(CreateSectionLabel("Изменения"));
+            _bodyContent.Children.Add(CreateSectionLabel(Loc.T("tool.section.changes")));
             _bodyContent.Children.Add(CreateDiffBody(_step.Diff));
         }
     }

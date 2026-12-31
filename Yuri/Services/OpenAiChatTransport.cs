@@ -10,6 +10,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
+using Yuri.Localization;
 using Yuri.Models;
 using Yuri.Models.Settings;
 
@@ -48,13 +49,13 @@ public sealed class OpenAiChatTransport : IChatTransport
         var profile = settings.GetActiveProfile();
 
         if (profile is null)
-            throw new ChatTransportException("Профиль модели не выбран. Откройте Настройки → API и модели.");
+            throw new ChatTransportException(Loc.T("transport.error.no_profile"));
 
         if (string.IsNullOrWhiteSpace(settings.ApiKey))
-            throw new ChatTransportException("API-ключ не задан. Откройте Настройки → API и модели и укажите ключ.");
+            throw new ChatTransportException(Loc.T("transport.error.no_api_key"));
 
         if (string.IsNullOrWhiteSpace(profile.ModelId))
-            throw new ChatTransportException("Model ID не задан. Откройте Настройки → API и модели.");
+            throw new ChatTransportException(Loc.T("transport.error.no_model_id"));
 
         var uri = BuildCompletionsUri(settings.BaseUrl);
         var payload = BuildRequestBody(profile, request);
@@ -80,8 +81,7 @@ public sealed class OpenAiChatTransport : IChatTransport
             if (hasImages && AttachmentService.IsVisionUnsupportedError(statusCode, errorBody))
             {
                 throw new ChatTransportException(
-                    "Модель не поддерживает изображения (Vision). Включите поддержку в настройках профиля " +
-                    "или уберите изображения из сообщения.",
+                    Loc.T("transport.error.vision_unsupported"),
                     statusCode,
                     isVisionUnsupported: true);
             }
@@ -164,7 +164,7 @@ public sealed class OpenAiChatTransport : IChatTransport
     {
         var normalized = (baseUrl ?? LlmSettings.DefaultBaseUrl).Trim().TrimEnd('/');
         if (!Uri.TryCreate(normalized + "/chat/completions", UriKind.Absolute, out var uri))
-            throw new ChatTransportException("Некорректный Base URL в настройках.");
+            throw new ChatTransportException(Loc.T("transport.error.invalid_base_url"));
 
         return uri;
     }
@@ -361,7 +361,7 @@ public sealed class OpenAiChatTransport : IChatTransport
                     ? $"call_{message.Id}_{round.Key}_{i}"
                     : step.Id;
                 var result = string.IsNullOrWhiteSpace(step.Result)
-                    ? "Инструмент не вернул результат."
+                    ? Loc.T("transport.tool_empty_result")
                     : step.Result;
 
                 messages.Add(new JsonObject
@@ -419,7 +419,7 @@ public sealed class OpenAiChatTransport : IChatTransport
                 new JsonObject
                 {
                     ["type"] = "text",
-                    ["text"] = $"Изображение, прочитанное инструментом read_image: {step.TargetPath ?? path}"
+                    ["text"] = Loc.F("transport.image_read_prefix", step.TargetPath ?? path)
                 },
                 new JsonObject
                 {
@@ -670,14 +670,14 @@ public sealed class OpenAiChatTransport : IChatTransport
 
         var message = statusCode switch
         {
-            400 => "400: Неверные параметры запроса.",
-            401 => "401: Неверный API-ключ. Проверьте ключ в Настройках.",
-            402 => "402: Недостаточно средств на балансе.",
-            404 => "404: Нет подходящего провайдера под фильтры или модель не найдена.",
-            429 => "429: Превышен лимит запросов (rate limit). Попробуйте позже.",
-            502 => "502: Провайдер недоступен. Попробуйте позже или выберите другого провайдера.",
-            503 => "503: Провайдер недоступен. Попробуйте позже или выберите другого провайдера.",
-            _ => $"{statusCode}: Ошибка сервера."
+            400 => Loc.T("transport.error.http_400"),
+            401 => Loc.T("transport.error.http_401"),
+            402 => Loc.T("transport.error.http_402"),
+            404 => Loc.T("transport.error.http_404"),
+            429 => Loc.T("transport.error.http_429"),
+            502 => Loc.T("transport.error.http_502"),
+            503 => Loc.T("transport.error.http_503"),
+            _ => Loc.F("transport.error.http_generic", statusCode)
         };
 
         return string.IsNullOrWhiteSpace(details) ? message : $"{message} {details}";

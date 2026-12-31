@@ -4,6 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.Json;
+using Yuri.Localization;
 using Yuri.Models;
 
 namespace Yuri.Storage;
@@ -147,7 +148,7 @@ public sealed class ChatStore : IDisposable
                 EnsureAttachmentId(attachment);
                 var relativePath = GetAttachmentRelativePath(chat, location, attachment);
                 var fullPath = ResolveSafePath(location.Directory, relativePath)
-                    ?? throw new InvalidOperationException("Некорректный путь вложения.");
+                    ?? throw new InvalidOperationException(Loc.T("storage.error.invalid_attachment_path"));
 
                 if (attachment.Data.Length > 0 && !_persistedAttachments.Contains(attachment))
                 {
@@ -377,7 +378,7 @@ public sealed class ChatStore : IDisposable
             var chat = new ChatSession
             {
                 Id = dto.Id == Guid.Empty ? Guid.NewGuid() : dto.Id,
-                Title = string.IsNullOrWhiteSpace(dto.Title) ? "Новый чат" : dto.Title,
+                Title = string.IsNullOrWhiteSpace(dto.Title) ? Loc.T("chat.default_title") : dto.Title,
                 IsPinned = dto.IsPinned,
                 CreatedAt = dto.CreatedAt == default
                     ? candidate.LastWriteTimeUtc.ToLocalTime()
@@ -750,7 +751,7 @@ public sealed class ChatStore : IDisposable
 internal sealed class ChatFileDto
 {
     public Guid Id { get; set; }
-    public string Title { get; set; } = "Новый чат";
+    public string Title { get; set; } = Loc.T("chat.default_title");
     public bool IsPinned { get; set; }
     public DateTime CreatedAt { get; set; }
     public AgentMode Mode { get; set; } = AgentMode.Chat;

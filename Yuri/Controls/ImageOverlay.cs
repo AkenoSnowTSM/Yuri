@@ -7,6 +7,7 @@ using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
+using Yuri.Localization;
 using Yuri.Models;
 using Yuri.Styles;
 
@@ -69,8 +70,8 @@ public sealed class ImageOverlay : Grid
         closeButton.Resources["ButtonBorderBrushPointerOver"] = Brushes.Transparent;
         closeButton.Resources["ButtonBorderBrushPressed"] = Brushes.Transparent;
         AutomationProperties.SetAutomationId(closeButton, "Attachment.Overlay.Close");
-        AutomationProperties.SetName(closeButton, "Закрыть изображение");
-        ToolTip.SetTip(closeButton, "Закрыть (Esc)");
+        AutomationProperties.SetName(closeButton, Loc.T("image.close"));
+        ToolTip.SetTip(closeButton, Loc.T("image.close_tip"));
         closeButton.Click += (_, _) => Hide();
 
         var header = new Grid

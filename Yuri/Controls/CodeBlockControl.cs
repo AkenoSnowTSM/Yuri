@@ -10,14 +10,15 @@ using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
+using Yuri.Localization;
 using Yuri.Styles;
 
 namespace Yuri.Controls;
 
 public sealed class CodeBlockControl : Border
 {
-    private const string CopyText = "Копировать";
-    private const string CopiedText = "Скопировано";
+    private static string CopyText => Loc.T("code.copy");
+    private static string CopiedText => Loc.T("code.copied");
     private static readonly TimeSpan CopiedFeedbackDuration = TimeSpan.FromMilliseconds(1500);
 
     private readonly TextBlock _languageText;

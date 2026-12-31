@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
+using Yuri.Localization;
 
 namespace Yuri.Services.Agent;
 
@@ -157,7 +158,7 @@ public static class TextDiff
 
             if (emitted >= MaxPreviewLines)
             {
-                builder.AppendLine("… (предпросмотр сокращён)");
+                builder.AppendLine(Loc.T("diff.preview_truncated"));
                 break;
             }
 
