@@ -18,7 +18,7 @@ namespace Yuri.Controls.Settings;
 
 public class LlmSettingsSection : ISettingsCategory
 {
-    private const double LabelFontSize = 12;
+    private const double LabelFontSize = FontSizeBody;
     private const double FieldSpacing = 4;
     private const double GroupSpacing = 12;
     private const double FieldWidth = 260;
@@ -394,7 +394,7 @@ public class LlmSettingsSection : ISettingsCategory
         var info = new TextBlock
         {
             Foreground = Foreground,
-            FontSize = 12,
+            FontSize = FontSizeBody,
             TextWrapping = TextWrapping.Wrap,
             Text = Loc.F(
                 "settings.llm.provider_info",
@@ -451,8 +451,8 @@ public class LlmSettingsSection : ISettingsCategory
         var button = new Button
         {
             Content = text,
-            FontSize = 11,
-            Padding = new Thickness(6, 3)
+            FontSize = FontSizeSecondary,
+            Padding = new Thickness(7, 4)
         };
         button.Click += (_, _) => onClick();
         return button;
@@ -689,7 +689,7 @@ public class LlmSettingsSection : ISettingsCategory
         return new TextBlock
         {
             Foreground = SecondaryForeground,
-            FontSize = 12,
+            FontSize = FontSizeBody,
             TextWrapping = TextWrapping.Wrap
         };
     }

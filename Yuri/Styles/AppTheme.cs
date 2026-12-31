@@ -42,6 +42,12 @@ public static class AppTheme
     public static readonly IBrush LinkHoverBrush = AccentHoverBrush;
     public static readonly FontFamily CodeFontFamily = new("Cascadia Mono, Consolas, Courier New");
 
+    public const double FontSizeSmall = 12;
+    public const double FontSizeSecondary = 12.5;
+    public const double FontSizeBody = 13.5;
+    public const double FontSizeMessage = 15;
+    public const double FontSizeHeading = 16;
+
     public static void Apply(Application app)
     {
         app.RequestedThemeVariant = ThemeVariant.Dark;
@@ -200,6 +206,54 @@ public static class AppTheme
 
     private static void ApplyStyles(Application app)
     {
+        app.Styles.Add(new Style(x => x.OfType<TextBlock>())
+        {
+            Setters =
+            {
+                new Setter(TextBlock.FontSizeProperty, FontSizeBody)
+            }
+        });
+
+        app.Styles.Add(new Style(x => x.OfType<SelectableTextBlock>())
+        {
+            Setters =
+            {
+                new Setter(SelectableTextBlock.FontSizeProperty, FontSizeBody)
+            }
+        });
+
+        app.Styles.Add(new Style(x => x.OfType<TextBox>())
+        {
+            Setters =
+            {
+                new Setter(TextBox.FontSizeProperty, FontSizeBody)
+            }
+        });
+
+        app.Styles.Add(new Style(x => x.OfType<Button>())
+        {
+            Setters =
+            {
+                new Setter(Button.FontSizeProperty, FontSizeSecondary)
+            }
+        });
+
+        app.Styles.Add(new Style(x => x.OfType<CheckBox>())
+        {
+            Setters =
+            {
+                new Setter(CheckBox.FontSizeProperty, FontSizeBody)
+            }
+        });
+
+        app.Styles.Add(new Style(x => x.OfType<ComboBox>())
+        {
+            Setters =
+            {
+                new Setter(ComboBox.FontSizeProperty, FontSizeBody)
+            }
+        });
+
         app.Styles.Add(new Style(x => x.OfType<ScrollViewer>())
         {
             Setters =

@@ -47,7 +47,7 @@ public sealed class ToolStepPanel : StackPanel
         _headerText = new TextBlock
         {
             Foreground = AppTheme.SecondaryForeground,
-            FontSize = 12,
+            FontSize = AppTheme.FontSizeBody,
             FontWeight = FontWeight.SemiBold,
             VerticalAlignment = VerticalAlignment.Center,
             TextWrapping = TextWrapping.NoWrap,
@@ -180,7 +180,7 @@ public sealed class ToolStepPanel : StackPanel
         {
             Text = Loc.T("tool.confirm.title"),
             Foreground = AppTheme.AccentBrush,
-            FontSize = 12,
+            FontSize = AppTheme.FontSizeBody,
             FontWeight = FontWeight.SemiBold
         };
         content.Children.Add(title);
@@ -189,7 +189,7 @@ public sealed class ToolStepPanel : StackPanel
         {
             Text = actionTitle,
             Foreground = AppTheme.Foreground,
-            FontSize = 12,
+            FontSize = AppTheme.FontSizeBody,
             FontWeight = FontWeight.SemiBold,
             TextWrapping = TextWrapping.Wrap
         };
@@ -201,7 +201,7 @@ public sealed class ToolStepPanel : StackPanel
             {
                 Text = targetPath,
                 Foreground = AppTheme.SecondaryForeground,
-                FontSize = 11,
+                FontSize = AppTheme.FontSizeSmall,
                 FontFamily = AppTheme.CodeFontFamily,
                 TextWrapping = TextWrapping.Wrap
             };
@@ -213,7 +213,7 @@ public sealed class ToolStepPanel : StackPanel
         {
             Text = hasDiff ? Loc.T("tool.confirm.preview_diff") : Loc.T("tool.confirm.preview_params"),
             Foreground = AppTheme.SecondaryForeground,
-            FontSize = 11,
+            FontSize = AppTheme.FontSizeSmall,
             FontWeight = FontWeight.SemiBold
         };
         content.Children.Add(previewLabel);
@@ -250,7 +250,7 @@ public sealed class ToolStepPanel : StackPanel
         var rejectButton = new Button
         {
             Content = Loc.T("tool.confirm.reject"),
-            FontSize = 12,
+            FontSize = AppTheme.FontSizeBody,
             Padding = new Thickness(10, 4)
         };
         ApplyConfirmButtonStyle(rejectButton, isPrimary: false);
@@ -260,7 +260,7 @@ public sealed class ToolStepPanel : StackPanel
         var allowButton = new Button
         {
             Content = Loc.T("tool.confirm.allow"),
-            FontSize = 12,
+            FontSize = AppTheme.FontSizeBody,
             Padding = new Thickness(10, 4)
         };
         ApplyConfirmButtonStyle(allowButton, isPrimary: true);
@@ -340,7 +340,7 @@ public sealed class ToolStepPanel : StackPanel
             {
                 Text = string.IsNullOrEmpty(text) ? "—" : text,
                 Foreground = AppTheme.Foreground,
-                FontSize = 11,
+                FontSize = AppTheme.FontSizeSecondary,
                 FontFamily = AppTheme.CodeFontFamily,
                 TextWrapping = TextWrapping.Wrap,
                 SelectionBrush = AppTheme.AccentBrush,
@@ -364,7 +364,7 @@ public sealed class ToolStepPanel : StackPanel
             {
                 Text = line,
                 Foreground = brush,
-                FontSize = 11,
+                FontSize = AppTheme.FontSizeSecondary,
                 FontFamily = AppTheme.CodeFontFamily,
                 TextWrapping = TextWrapping.NoWrap,
                 SelectionBrush = AppTheme.AccentBrush,
@@ -378,7 +378,7 @@ public sealed class ToolStepPanel : StackPanel
             {
                 Text = Loc.F("tool.diff_more_lines", lines.Length - max),
                 Foreground = AppTheme.SecondaryForeground,
-                FontSize = 11
+                FontSize = AppTheme.FontSizeSmall
             });
         }
 
@@ -424,7 +424,7 @@ public sealed class ToolStepPanel : StackPanel
         {
             Text = text,
             Foreground = AppTheme.SecondaryForeground,
-            FontSize = 10.5,
+            FontSize = AppTheme.FontSizeSmall,
             FontWeight = FontWeight.SemiBold,
             Margin = new Thickness(0, 2, 0, 0)
         };
@@ -436,7 +436,7 @@ public sealed class ToolStepPanel : StackPanel
         {
             Text = string.IsNullOrEmpty(text) ? "—" : text,
             Foreground = AppTheme.Foreground,
-            FontSize = 11,
+            FontSize = AppTheme.FontSizeSecondary,
             FontFamily = AppTheme.CodeFontFamily,
             TextWrapping = TextWrapping.Wrap,
             SelectionBrush = AppTheme.AccentBrush,
@@ -460,7 +460,7 @@ public sealed class ToolStepPanel : StackPanel
             {
                 Text = line,
                 Foreground = brush,
-                FontSize = 11,
+                FontSize = AppTheme.FontSizeSecondary,
                 FontFamily = AppTheme.CodeFontFamily,
                 TextWrapping = TextWrapping.Wrap,
                 SelectionBrush = AppTheme.AccentBrush,
@@ -568,14 +568,14 @@ public sealed class ToolStepPanel : StackPanel
         return new Border
         {
             Background = background,
-            CornerRadius = new CornerRadius(4),
-            Padding = new Thickness(5, 1),
+            CornerRadius = new CornerRadius(5),
+            Padding = new Thickness(7, 2),
             VerticalAlignment = VerticalAlignment.Center,
             Child = new TextBlock
             {
                 Text = text,
                 Foreground = foreground,
-                FontSize = 10.5,
+                FontSize = AppTheme.FontSizeSmall,
                 FontWeight = FontWeight.SemiBold
             }
         };

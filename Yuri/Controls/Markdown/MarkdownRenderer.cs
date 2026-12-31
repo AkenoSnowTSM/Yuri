@@ -107,7 +107,7 @@ internal sealed class MarkdownRenderer
             case CodeBlock codeBlock:
             {
                 var (language, code) = ExtractCode(codeBlock);
-                var control = new CodeBlockControl(language, code, Math.Max(11, _context.FontSize - 1));
+                var control = new CodeBlockControl(language, code, Math.Max(AppTheme.FontSizeSecondary, _context.FontSize - 1));
                 update = b =>
                 {
                     var (newLanguage, newCode) = ExtractCode(b);
@@ -319,7 +319,7 @@ internal sealed class MarkdownRenderer
 
     private InlineUIContainer CreateInlineCode(string code, InlineStyle style)
     {
-        var fontSize = Math.Max(11, style.FontSize - 1);
+        var fontSize = Math.Max(AppTheme.FontSizeSmall, style.FontSize - 1);
         var textBlock = new SelectableTextBlock
         {
             Text = code,

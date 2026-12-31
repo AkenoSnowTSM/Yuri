@@ -13,8 +13,8 @@ namespace Yuri.Controls;
 
 public sealed class ContextUsageIndicator : UserControl
 {
-    private const double BarWidth = 64;
-    private const double BarHeight = 4;
+    private const double BarWidth = 72;
+    private const double BarHeight = 5;
 
     private readonly TextBlock _text;
     private readonly Border _track;
@@ -25,7 +25,7 @@ public sealed class ContextUsageIndicator : UserControl
     {
         _text = new TextBlock
         {
-            FontSize = 11,
+            FontSize = AppTheme.FontSizeSecondary,
             Foreground = AppTheme.SecondaryForeground,
             VerticalAlignment = VerticalAlignment.Center
         };

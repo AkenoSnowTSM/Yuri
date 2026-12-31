@@ -37,7 +37,7 @@ public sealed class ToolStepGroupPanel : StackPanel
         _headerText = new TextBlock
         {
             Foreground = AppTheme.SecondaryForeground,
-            FontSize = 12,
+            FontSize = AppTheme.FontSizeBody,
             FontWeight = FontWeight.SemiBold,
             VerticalAlignment = VerticalAlignment.Center,
             TextWrapping = TextWrapping.NoWrap,

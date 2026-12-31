@@ -42,7 +42,7 @@ public sealed class ReasoningPanel : StackPanel
         _headerText = new TextBlock
         {
             Foreground = AppTheme.SecondaryForeground,
-            FontSize = 12,
+            FontSize = AppTheme.FontSizeBody,
             FontWeight = FontWeight.SemiBold,
             VerticalAlignment = VerticalAlignment.Center
         };
@@ -73,7 +73,7 @@ public sealed class ReasoningPanel : StackPanel
 
         _bodyView = new MarkdownView(
             AppTheme.SecondaryForeground,
-            12,
+            AppTheme.FontSizeBody,
             AppTheme.AccentBrush,
             AppTheme.AccentForeground);
         AutomationProperties.SetAutomationId(_bodyView, "Reasoning.Body");

@@ -16,10 +16,10 @@ namespace Yuri.Controls;
 
 public sealed class RightSidebarPanel : UserControl
 {
-    private const double HeaderFontSize = 15;
-    private const double BodyFontSize = 13.5;
-    private const double SecondaryFontSize = 12.5;
-    private const double IconFontSize = 16;
+    private const double HeaderFontSize = 16;
+    private const double BodyFontSize = 14;
+    private const double SecondaryFontSize = 13;
+    private const double IconFontSize = 17;
     private const double IconButtonSize = 32;
 
     private readonly StackPanel _dirsPanel = new() { Spacing = 6 };

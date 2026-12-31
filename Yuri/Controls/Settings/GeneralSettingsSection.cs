@@ -69,7 +69,7 @@ public class GeneralSettingsSection : ISettingsCategory
         {
             Text = text,
             Foreground = SecondaryForeground,
-            FontSize = 12
+            FontSize = FontSizeBody
         };
     }
 
@@ -79,7 +79,7 @@ public class GeneralSettingsSection : ISettingsCategory
         {
             Text = text,
             Foreground = SecondaryForeground,
-            FontSize = 12,
+            FontSize = FontSizeBody,
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 6, 0, 0)
         };

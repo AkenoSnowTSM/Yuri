@@ -38,11 +38,11 @@ public partial class MainWindow : Window
     private const double MessageMargin = 12;
     private const double ComposerMargin = 12;
     private const double ComposerColumnSpacing = 8;
-    private const double InputMinHeight = 60;
+    private const double InputMinHeight = 68;
     private const double BubbleMargin = 8;
-    private const double BubblePadding = 10;
+    private const double BubblePadding = 11;
     private const double BubbleCornerRadius = 8;
-    private const double BubbleMaxWidth = 600;
+    private const double BubbleMaxWidth = 660;
 
     private static string InputPlaceholder => Loc.T("main.input.placeholder");
     private static string SendButtonText => Loc.T("main.send");
@@ -568,6 +568,7 @@ public partial class MainWindow : Window
         {
             AcceptsReturn = true,
             PlaceholderText = InputPlaceholder,
+            FontSize = AppTheme.FontSizeMessage,
             MinHeight = InputMinHeight,
             TextWrapping = TextWrapping.Wrap,
             Background = AppTheme.InputBackground,
@@ -588,7 +589,7 @@ public partial class MainWindow : Window
         _attachButton = new Button
         {
             Content = "📎",
-            FontSize = 16,
+            FontSize = 18,
             Padding = new Thickness(10, 0),
             MinHeight = InputMinHeight,
             VerticalAlignment = VerticalAlignment.Stretch,
@@ -713,8 +714,8 @@ public partial class MainWindow : Window
         _chatContextChip = new Button
         {
             Content = Loc.T("main.context_chip"),
-            FontSize = 12,
-            Padding = new Thickness(8, 4),
+            FontSize = AppTheme.FontSizeBody,
+            Padding = new Thickness(9, 4),
             VerticalAlignment = VerticalAlignment.Center
         };
         Avalonia.Automation.AutomationProperties.SetAutomationId(_chatContextChip, "Composer.ChatContext");
@@ -724,8 +725,8 @@ public partial class MainWindow : Window
         _chatToolsChip = new Button
         {
             Content = Loc.T("main.tools_chip"),
-            FontSize = 12,
-            Padding = new Thickness(8, 4),
+            FontSize = AppTheme.FontSizeBody,
+            Padding = new Thickness(9, 4),
             VerticalAlignment = VerticalAlignment.Center
         };
         Avalonia.Automation.AutomationProperties.SetAutomationId(_chatToolsChip, "Composer.ChatTools");
@@ -824,7 +825,7 @@ public partial class MainWindow : Window
         var button = new Button
         {
             Content = text,
-            FontSize = 12,
+            FontSize = AppTheme.FontSizeBody,
             Padding = new Thickness(9, 4),
             CornerRadius = new CornerRadius(6)
         };
@@ -1001,14 +1002,14 @@ public partial class MainWindow : Window
         {
             Text = Loc.T("chat_tools.title"),
             Foreground = AppTheme.Foreground,
-            FontSize = 14,
+            FontSize = AppTheme.FontSizeHeading,
             FontWeight = FontWeight.SemiBold,
             VerticalAlignment = VerticalAlignment.Center
         };
         var closeButton = new Button
         {
             Content = "✕",
-            FontSize = 11,
+            FontSize = AppTheme.FontSizeBody,
             Padding = new Thickness(8, 2),
             Background = Brushes.Transparent,
             BorderBrush = Brushes.Transparent,
@@ -1047,7 +1048,7 @@ public partial class MainWindow : Window
                 {
                     Text = Loc.T("chat_tools.warning"),
                     Foreground = AppTheme.WarningBrush,
-                    FontSize = 11,
+                    FontSize = AppTheme.FontSizeSmall,
                     TextWrapping = TextWrapping.Wrap
                 }
             };
@@ -1062,7 +1063,7 @@ public partial class MainWindow : Window
         var countText = new TextBlock
         {
             Foreground = AppTheme.SecondaryForeground,
-            FontSize = 11,
+            FontSize = AppTheme.FontSizeSmall,
             TextWrapping = TextWrapping.Wrap
         };
         _chatToolsCountText = countText;
@@ -1071,8 +1072,8 @@ public partial class MainWindow : Window
         var allButton = new Button
         {
             Content = Loc.T("chat_tools.enable_all"),
-            FontSize = 11,
-            Padding = new Thickness(8, 3)
+            FontSize = AppTheme.FontSizeSecondary,
+            Padding = new Thickness(9, 4)
         };
         Avalonia.Automation.AutomationProperties.SetAutomationId(allButton, "Composer.ChatTools.EnableAll");
         allButton.Click += (_, _) => SetChatTools(chat, AgentToolNames.All);
@@ -1080,8 +1081,8 @@ public partial class MainWindow : Window
         var filesButton = new Button
         {
             Content = Loc.T("chat_tools.files_only"),
-            FontSize = 11,
-            Padding = new Thickness(8, 3)
+            FontSize = AppTheme.FontSizeSecondary,
+            Padding = new Thickness(9, 4)
         };
         Avalonia.Automation.AutomationProperties.SetAutomationId(filesButton, "Composer.ChatTools.FilesOnly");
         filesButton.Click += (_, _) => SetChatTools(chat, AgentToolCatalog.GetFileOnlyToolIds());
@@ -1099,7 +1100,7 @@ public partial class MainWindow : Window
         {
             Text = Loc.T("chat_tools.hint"),
             Foreground = AppTheme.SecondaryForeground,
-            FontSize = 10.5,
+            FontSize = AppTheme.FontSizeSmall,
             TextWrapping = TextWrapping.Wrap
         });
 
@@ -1113,7 +1114,7 @@ public partial class MainWindow : Window
                     IsChecked = effective.Contains(toolId),
                     Content = $"{AgentPolicy.GetToolTitle(toolId)} · {toolId}",
                     Foreground = AppTheme.Foreground,
-                    FontSize = 11.5
+                    FontSize = AppTheme.FontSizeBody
                 };
                 Avalonia.Automation.AutomationProperties.SetAutomationId(check, $"Composer.ChatTools.Tool.{toolId}");
                 Avalonia.Automation.AutomationProperties.SetName(check, toolId);
@@ -1228,14 +1229,14 @@ public partial class MainWindow : Window
         {
             Text = Loc.T("chat_context.title"),
             Foreground = AppTheme.Foreground,
-            FontSize = 14,
+            FontSize = AppTheme.FontSizeHeading,
             FontWeight = FontWeight.SemiBold,
             VerticalAlignment = VerticalAlignment.Center
         };
         var closeButton = new Button
         {
             Content = "✕",
-            FontSize = 11,
+            FontSize = AppTheme.FontSizeBody,
             Padding = new Thickness(8, 2),
             Background = Brushes.Transparent,
             BorderBrush = Brushes.Transparent,
@@ -1291,7 +1292,7 @@ public partial class MainWindow : Window
             Loc.T("chat_context.no_exclusions")));
         var excludeInput = CreateContextTextBox(Loc.T("chat_context.exclude_placeholder"));
         var excludeStatus = CreateContextStatusText();
-        var addExcludeButton = new Button { Content = Loc.T("chat_context.add"), FontSize = 11, Padding = new Thickness(8, 3) };
+        var addExcludeButton = new Button { Content = Loc.T("chat_context.add"), FontSize = AppTheme.FontSizeSecondary, Padding = new Thickness(9, 4) };
         addExcludeButton.Click += (_, _) =>
             AddLocalExcludePattern(chat, excludeInput.Text, excludeStatus);
         var excludeRow = new Grid
@@ -1311,7 +1312,7 @@ public partial class MainWindow : Window
             {
                 Text = Loc.F("chat_context.global_exclusions", string.Join(", ", _settings.Agent.ExcludePatterns)),
                 Foreground = AppTheme.SecondaryForeground,
-                FontSize = 10.5,
+                FontSize = AppTheme.FontSizeSmall,
                 TextWrapping = TextWrapping.Wrap
             });
         }
@@ -1345,7 +1346,7 @@ public partial class MainWindow : Window
         {
             Text = title,
             Foreground = AppTheme.Foreground,
-            FontSize = 12,
+            FontSize = AppTheme.FontSizeBody,
             FontWeight = FontWeight.SemiBold
         });
         panel.Children.Add(content);
@@ -1369,7 +1370,7 @@ public partial class MainWindow : Window
             {
                 Text = emptyText ?? Loc.T("chat_context.none"),
                 Foreground = AppTheme.SecondaryForeground,
-                FontSize = 11,
+                FontSize = AppTheme.FontSizeSecondary,
                 TextWrapping = TextWrapping.Wrap
             });
             return panel;
@@ -1381,7 +1382,7 @@ public partial class MainWindow : Window
             {
                 Text = "• " + item,
                 Foreground = AppTheme.SecondaryForeground,
-                FontSize = 11,
+                FontSize = AppTheme.FontSizeSecondary,
                 TextWrapping = TextWrapping.Wrap
             });
         }
@@ -1403,7 +1404,7 @@ public partial class MainWindow : Window
             {
                 Text = isDirectory ? Loc.T("chat_context.no_dirs") : Loc.T("chat_context.no_files"),
                 Foreground = AppTheme.SecondaryForeground,
-                FontSize = 11
+                FontSize = AppTheme.FontSizeSecondary
             });
         }
         else
@@ -1414,15 +1415,15 @@ public partial class MainWindow : Window
                 {
                     Text = item,
                     Foreground = AppTheme.SecondaryForeground,
-                    FontSize = 11,
+                    FontSize = AppTheme.FontSizeSecondary,
                     TextWrapping = TextWrapping.Wrap,
                     VerticalAlignment = VerticalAlignment.Center
                 };
                 var removeButton = new Button
                 {
                     Content = "✕",
-                    FontSize = 10,
-                    Padding = new Thickness(6, 1),
+                    FontSize = AppTheme.FontSizeSmall,
+                    Padding = new Thickness(6, 2),
                     VerticalAlignment = VerticalAlignment.Center
                 };
                 removeButton.Click += (_, _) =>
@@ -1448,7 +1449,7 @@ public partial class MainWindow : Window
 
         var input = CreateContextTextBox(watermark);
         var status = CreateContextStatusText();
-        var addButton = new Button { Content = Loc.T("chat_context.add"), FontSize = 11, Padding = new Thickness(8, 3) };
+        var addButton = new Button { Content = Loc.T("chat_context.add"), FontSize = AppTheme.FontSizeSecondary, Padding = new Thickness(9, 4) };
         addButton.Click += (_, _) =>
         {
             if (isDirectory)
@@ -1457,7 +1458,7 @@ public partial class MainWindow : Window
                 AddLocalFile(chat, input.Text, status);
         };
 
-        var browseButton = new Button { Content = browseText, FontSize = 11, Padding = new Thickness(8, 3) };
+        var browseButton = new Button { Content = browseText, FontSize = AppTheme.FontSizeSecondary, Padding = new Thickness(9, 4) };
         browseButton.Click += async (_, _) =>
         {
             var selected = isDirectory ? await PickFolderPathAsync() : await PickFilePathAsync();
@@ -1496,7 +1497,7 @@ public partial class MainWindow : Window
             {
                 Text = Loc.T("chat_context.skills_empty"),
                 Foreground = AppTheme.SecondaryForeground,
-                FontSize = 11,
+                FontSize = AppTheme.FontSizeSecondary,
                 TextWrapping = TextWrapping.Wrap
             });
             return panel;
@@ -1511,7 +1512,7 @@ public partial class MainWindow : Window
         {
             Text = Loc.T("chat_context.skills_hint"),
             Foreground = AppTheme.SecondaryForeground,
-            FontSize = 10.5,
+            FontSize = AppTheme.FontSizeSmall,
             TextWrapping = TextWrapping.Wrap
         });
 
@@ -1521,7 +1522,7 @@ public partial class MainWindow : Window
             {
                 Text = Loc.T("chat_context.skills_warning"),
                 Foreground = AppTheme.WarningBrush,
-                FontSize = 10.5,
+                FontSize = AppTheme.FontSizeSmall,
                 TextWrapping = TextWrapping.Wrap
             });
         }
@@ -1535,7 +1536,7 @@ public partial class MainWindow : Window
                     ? skill.Name
                     : $"{skill.Name} — {skill.Description}",
                 Foreground = AppTheme.Foreground,
-                FontSize = 11.5
+                FontSize = AppTheme.FontSizeBody
             };
             Avalonia.Automation.AutomationProperties.SetAutomationId(check, $"ChatContext.Skill.{skill.Id}");
             check.IsCheckedChanged += (_, _) =>
@@ -1554,7 +1555,7 @@ public partial class MainWindow : Window
         return new TextBox
         {
             PlaceholderText = watermark,
-            FontSize = 11,
+            FontSize = AppTheme.FontSizeBody,
             Background = AppTheme.InputBackground,
             Foreground = AppTheme.Foreground,
             BorderBrush = AppTheme.BorderBrush,
@@ -1570,7 +1571,7 @@ public partial class MainWindow : Window
         return new TextBlock
         {
             Foreground = AppTheme.ErrorBrush,
-            FontSize = 10.5,
+            FontSize = AppTheme.FontSizeSmall,
             TextWrapping = TextWrapping.Wrap
         };
     }
@@ -3257,7 +3258,7 @@ public partial class MainWindow : Window
     {
         var markdown = new MarkdownView(
             AppTheme.Foreground,
-            14,
+            AppTheme.FontSizeMessage,
             AppTheme.AccentBrush,
             AppTheme.AccentForeground);
         Avalonia.Automation.AutomationProperties.SetAutomationId(markdown, "Message.Assistant");
@@ -3359,6 +3360,7 @@ public partial class MainWindow : Window
         return new SelectableTextBlock
         {
             Text = text,
+            FontSize = AppTheme.FontSizeMessage,
             TextWrapping = TextWrapping.Wrap,
             Foreground = AppTheme.AccentForeground,
             SelectionBrush = AppTheme.AccentForeground,
@@ -3446,6 +3448,7 @@ public partial class MainWindow : Window
             Text = view.Message.Content,
             AcceptsReturn = true,
             TextWrapping = TextWrapping.Wrap,
+            FontSize = AppTheme.FontSizeMessage,
             MinHeight = InputMinHeight,
             MinWidth = 320,
             Background = AppTheme.InputBackground,
@@ -3467,8 +3470,8 @@ public partial class MainWindow : Window
         var saveButton = new Button
         {
             Content = Loc.T("main.edit.save"),
-            FontSize = 12,
-            Padding = new Thickness(8, 4)
+            FontSize = AppTheme.FontSizeBody,
+            Padding = new Thickness(9, 4)
         };
         ApplyBubbleActionButtonStyle(saveButton, isPrimary: false);
         saveButton.Click += (_, _) => SaveEdit(view);
@@ -3476,8 +3479,8 @@ public partial class MainWindow : Window
         var saveAndSendButton = new Button
         {
             Content = Loc.T("main.edit.save_and_send"),
-            FontSize = 12,
-            Padding = new Thickness(8, 4)
+            FontSize = AppTheme.FontSizeBody,
+            Padding = new Thickness(9, 4)
         };
         ApplyBubbleActionButtonStyle(saveAndSendButton, isPrimary: true);
         saveAndSendButton.Click += async (_, _) => await SaveEditAndSendAsync(view);
@@ -3485,8 +3488,8 @@ public partial class MainWindow : Window
         var cancelButton = new Button
         {
             Content = Loc.T("main.edit.cancel"),
-            FontSize = 12,
-            Padding = new Thickness(8, 4)
+            FontSize = AppTheme.FontSizeBody,
+            Padding = new Thickness(9, 4)
         };
         ApplyBubbleActionButtonStyle(cancelButton, isPrimary: false);
         cancelButton.Click += (_, _) => CancelActiveEdit();

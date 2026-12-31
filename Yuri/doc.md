@@ -1321,6 +1321,7 @@ dotnet publish Yuri\Yuri.csproj -c Release -r win-x64 --self-contained false
 - Политика подтверждений и ограничения путей применяются на стороне приложения, а не модели.
 - Для `run_command` используется `cmd.exe /d /s /c` на Windows и `/bin/bash -lc` на других ОС. Потоки процесса читаются как байты и декодируются в `ProcessOutputDecoder`: BOM и валидный UTF-8 имеют приоритет, иначе строка проверяется на UTF-16 без BOM, а при невалидном UTF-8 выбирается OEM или ANSI кодовой странице Windows по оценке правдоподобности текста. Параметры вызова инструмента в карточках форматируются с `JavaScriptEncoder.UnsafeRelaxedJsonEscaping` и разворачиванием дважды закодированной JSON-строки.
 - Старые данные мигрируются из `yuriai.db` и старого `settings.json` при запуске.
+- Единая типографическая шкала задаётся константами `AppTheme.FontSize*` (`FontSizeSmall=12`, `FontSizeSecondary=12.5`, `FontSizeBody=13.5`, `FontSizeMessage=15`, `FontSizeHeading=16`) и стилями по умолчанию для `TextBlock`, `SelectableTextBlock`, `TextBox`, `Button`, `CheckBox` и `ComboBox`; размеры сообщений, diff-бейджей, карточек инструментов, правого сайдбара и настроек опираются на неё.
 - Строки интерфейса хранятся в embedded JSON-ресурсах `Localization\en.json` и `Localization\ru.json` и доступны через `Loc.T`/`Loc.F`; язык применяется при запуске до построения интерфейса, поэтому смена языка требует перезапуска. `AppSettings.Language` нормализуется в `en`/`ru`; существующие настройки без поля `language` получают `ru`, новые установки — `en`.
 
 ---

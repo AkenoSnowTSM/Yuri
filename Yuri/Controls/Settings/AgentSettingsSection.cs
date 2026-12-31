@@ -224,8 +224,8 @@ public class AgentSettingsSection : ISettingsCategory
         var enableAllButton = new Button
         {
             Content = Loc.T("settings.agent.tools.enable_all"),
-            FontSize = 11,
-            Padding = new Thickness(8, 3)
+            FontSize = FontSizeSecondary,
+            Padding = new Thickness(9, 4)
         };
         AutomationProperties.SetAutomationId(enableAllButton, "Settings.Agent.EnableAllTools");
         enableAllButton.Click += (_, _) =>
@@ -238,8 +238,8 @@ public class AgentSettingsSection : ISettingsCategory
         var disableAllButton = new Button
         {
             Content = Loc.T("settings.agent.tools.disable_all"),
-            FontSize = 11,
-            Padding = new Thickness(8, 3)
+            FontSize = FontSizeSecondary,
+            Padding = new Thickness(9, 4)
         };
         AutomationProperties.SetAutomationId(disableAllButton, "Settings.Agent.DisableAllTools");
         disableAllButton.Click += (_, _) =>
@@ -267,7 +267,7 @@ public class AgentSettingsSection : ISettingsCategory
             {
                 Text = Loc.T(category.TitleKey),
                 Foreground = SecondaryForeground,
-                FontSize = 11.5,
+                FontSize = FontSizeBody,
                 FontWeight = FontWeight.SemiBold
             });
 
@@ -278,7 +278,7 @@ public class AgentSettingsSection : ISettingsCategory
                     IsChecked = enabledSet.Contains(toolId),
                     Content = $"{AgentPolicy.GetToolTitle(toolId)} ({toolId})",
                     Foreground = Foreground,
-                    FontSize = 12
+                    FontSize = FontSizeBody
                 };
                 AutomationProperties.SetAutomationId(check, $"Settings.Agent.EnabledTool.{toolId}");
                 AutomationProperties.SetName(check, toolId);
@@ -318,7 +318,7 @@ public class AgentSettingsSection : ISettingsCategory
             {
                 Text = $"{name} — {Loc.T(descriptionKey)}",
                 Foreground = Foreground,
-                FontSize = 12,
+                FontSize = FontSizeBody,
                 VerticalAlignment = VerticalAlignment.Center,
                 TextWrapping = TextWrapping.Wrap
             };
@@ -473,7 +473,7 @@ public class AgentSettingsSection : ISettingsCategory
             {
                 Text = directory,
                 Foreground = Foreground,
-                FontSize = 12,
+                FontSize = FontSizeBody,
                 VerticalAlignment = VerticalAlignment.Center,
                 TextWrapping = TextWrapping.Wrap
             };
@@ -481,7 +481,7 @@ public class AgentSettingsSection : ISettingsCategory
             var removeButton = new Button
             {
                 Content = "✕",
-                FontSize = 11,
+                FontSize = FontSizeSecondary,
                 Padding = new Thickness(8, 2),
                 VerticalAlignment = VerticalAlignment.Center
             };
@@ -617,7 +617,7 @@ public class AgentSettingsSection : ISettingsCategory
                         ? skill.Name
                         : $"{skill.Name} — {skill.Description}",
                     Foreground = Foreground,
-                    FontSize = 12,
+                    FontSize = FontSizeBody,
                     VerticalAlignment = VerticalAlignment.Top
                 };
                 AutomationProperties.SetAutomationId(check, $"Settings.Agent.Skill.{skill.Id}");
@@ -679,7 +679,7 @@ public class AgentSettingsSection : ISettingsCategory
         {
             Text = text,
             Foreground = SecondaryForeground,
-            FontSize = 11,
+            FontSize = FontSizeSmall,
             FontWeight = FontWeight.SemiBold,
             TextWrapping = TextWrapping.Wrap
         };
@@ -698,7 +698,7 @@ public class AgentSettingsSection : ISettingsCategory
         {
             Text = text,
             Foreground = SecondaryForeground,
-            FontSize = 12
+            FontSize = FontSizeBody
         };
     }
 
@@ -708,7 +708,7 @@ public class AgentSettingsSection : ISettingsCategory
         {
             Text = text,
             Foreground = SecondaryForeground,
-            FontSize = 11,
+            FontSize = FontSizeSmall,
             TextWrapping = TextWrapping.Wrap,
             Opacity = 0.9
         };

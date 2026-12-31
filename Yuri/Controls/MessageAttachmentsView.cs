@@ -123,7 +123,7 @@ public sealed class MessageAttachmentsView : StackPanel
         var icon = new TextBlock
         {
             Text = "📄",
-            FontSize = 16,
+            FontSize = 18,
             VerticalAlignment = VerticalAlignment.Center
         };
 
@@ -140,7 +140,7 @@ public sealed class MessageAttachmentsView : StackPanel
         {
             Text = attachment.SizeDisplay,
             Foreground = AppTheme.SecondaryForeground,
-            FontSize = 11
+            FontSize = AppTheme.FontSizeSecondary
         };
 
         var info = new StackPanel

@@ -184,7 +184,7 @@ public partial class MainWindow
             {
                 Text = Loc.T("mention.menu.empty"),
                 Foreground = AppTheme.SecondaryForeground,
-                FontSize = 11.5,
+                FontSize = AppTheme.FontSizeBody,
                 Margin = new Thickness(8, 5),
                 TextWrapping = TextWrapping.Wrap
             });
@@ -217,7 +217,7 @@ public partial class MainWindow
         {
             Text = suggestion.Display,
             Foreground = AppTheme.Foreground,
-            FontSize = 12,
+            FontSize = AppTheme.FontSizeBody,
             TextWrapping = TextWrapping.NoWrap,
             TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center

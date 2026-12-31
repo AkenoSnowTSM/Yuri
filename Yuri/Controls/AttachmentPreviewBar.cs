@@ -115,7 +115,7 @@ public sealed class AttachmentPreviewBar : UserControl
         var icon = new TextBlock
         {
             Text = "📄",
-            FontSize = 20,
+            FontSize = 22,
             VerticalAlignment = VerticalAlignment.Center
         };
 
@@ -132,7 +132,7 @@ public sealed class AttachmentPreviewBar : UserControl
         {
             Text = attachment.SizeDisplay,
             Foreground = AppTheme.SecondaryForeground,
-            FontSize = 11
+            FontSize = AppTheme.FontSizeSecondary
         };
 
         var info = new StackPanel
@@ -180,7 +180,7 @@ public sealed class AttachmentPreviewBar : UserControl
         {
             Text = "✕",
             Foreground = AppTheme.Foreground,
-            FontSize = 10,
+            FontSize = AppTheme.FontSizeSmall,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         };

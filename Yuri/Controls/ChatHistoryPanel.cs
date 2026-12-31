@@ -214,7 +214,7 @@ public class ChatHistoryPanel : UserControl
         {
             Text = label,
             Foreground = SecondaryForeground,
-            FontSize = 10.5,
+            FontSize = AppTheme.FontSizeSmall,
             FontWeight = FontWeight.SemiBold,
             Opacity = 0.8,
             Margin = new Thickness(4, 6, 4, 1),
@@ -228,7 +228,7 @@ public class ChatHistoryPanel : UserControl
         {
             Text = Loc.T("history.search.empty"),
             Foreground = SecondaryForeground,
-            FontSize = 12,
+            FontSize = AppTheme.FontSizeBody,
             TextWrapping = TextWrapping.Wrap,
             TextAlignment = TextAlignment.Center,
             Margin = new Thickness(8, 16, 8, 8)
@@ -288,9 +288,9 @@ public class ChatHistoryPanel : UserControl
         var searchBox = new TextBox
         {
             PlaceholderText = Loc.T("history.search.placeholder"),
-            FontSize = 12,
-            MinHeight = 30,
-            Padding = new Thickness(28, 5, 28, 5),
+            FontSize = AppTheme.FontSizeBody,
+            MinHeight = 34,
+            Padding = new Thickness(28, 6, 28, 6),
             Background = AppTheme.InputBackground,
             Foreground = AppTheme.Foreground,
             BorderBrush = AppTheme.BorderBrush,
@@ -307,7 +307,7 @@ public class ChatHistoryPanel : UserControl
         {
             Text = "🔍",
             Foreground = SecondaryForeground,
-            FontSize = 12,
+            FontSize = AppTheme.FontSizeBody,
             VerticalAlignment = VerticalAlignment.Center,
             HorizontalAlignment = HorizontalAlignment.Left,
             Margin = new Thickness(9, 0, 0, 0),
@@ -485,7 +485,7 @@ public class ChatHistoryPanel : UserControl
         var titleArea = new Border
         {
             Child = titleText,
-            Padding = new Thickness(4, 2),
+            Padding = new Thickness(4, 3),
             HorizontalAlignment = HorizontalAlignment.Stretch
         };
 
@@ -506,7 +506,7 @@ public class ChatHistoryPanel : UserControl
             Child = grid,
             Background = baseBackground,
             CornerRadius = new CornerRadius(6),
-            Padding = new Thickness(4, 2),
+            Padding = new Thickness(4, 3),
             Cursor = new Cursor(StandardCursorType.Hand)
         };
         ToolTip.SetTip(item, chat.Title);

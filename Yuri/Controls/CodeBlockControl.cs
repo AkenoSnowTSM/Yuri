@@ -41,7 +41,7 @@ public sealed class CodeBlockControl : Border
         _languageText = new TextBlock
         {
             Foreground = AppTheme.SecondaryForeground,
-            FontSize = 11,
+            FontSize = AppTheme.FontSizeSmall,
             FontWeight = FontWeight.SemiBold,
             VerticalAlignment = VerticalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis
@@ -51,8 +51,8 @@ public sealed class CodeBlockControl : Border
         _copyButton = new Button
         {
             Content = CopyText,
-            FontSize = 11,
-            Padding = new Thickness(8, 2),
+            FontSize = AppTheme.FontSizeSmall,
+            Padding = new Thickness(8, 3),
             Background = Brushes.Transparent,
             BorderBrush = Brushes.Transparent,
             BorderThickness = new Thickness(0),
