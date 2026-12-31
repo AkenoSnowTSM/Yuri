@@ -2325,8 +2325,8 @@ public sealed partial class AgentToolExecutor
 
         var stdout = new ProcessOutputCollector(MaxCommandOutputChars);
         var stderr = new ProcessOutputCollector(MaxCommandOutputChars);
-        var stdoutTask = stdout.ReadAsync(process.StandardOutput);
-        var stderrTask = stderr.ReadAsync(process.StandardError);
+        var stdoutTask = stdout.ReadAsync(process.StandardOutput.BaseStream);
+        var stderrTask = stderr.ReadAsync(process.StandardError.BaseStream);
         var timedOut = false;
 
         using (var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct))
@@ -2427,33 +2427,35 @@ public sealed partial class AgentToolExecutor
     private sealed class ProcessOutputCollector
     {
         private readonly object _sync = new();
-        private readonly StringBuilder _builder = new();
+        private readonly MemoryStream _bytes = new();
         private readonly int _maxChars;
+        private readonly int _maxBytes;
 
         public ProcessOutputCollector(int maxChars)
         {
             _maxChars = maxChars;
+            _maxBytes = maxChars > (int.MaxValue - 16) / 4 ? int.MaxValue : maxChars * 4 + 16;
         }
 
         public bool Truncated { get; private set; }
 
-        public async Task ReadAsync(StreamReader reader)
+        public async Task ReadAsync(Stream stream)
         {
-            var buffer = new char[2048];
+            var buffer = new byte[4096];
             try
             {
                 while (true)
                 {
-                    var read = await reader.ReadAsync(buffer.AsMemory(0, buffer.Length)).ConfigureAwait(false);
+                    var read = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length)).ConfigureAwait(false);
                     if (read <= 0) break;
 
                     lock (_sync)
                     {
-                        var remaining = _maxChars - _builder.Length;
+                        var remaining = _maxBytes - (int)_bytes.Length;
                         if (remaining > 0)
                         {
                             var take = Math.Min(remaining, read);
-                            _builder.Append(buffer, 0, take);
+                            _bytes.Write(buffer, 0, take);
                             if (take < read) Truncated = true;
                         }
                         else
@@ -2471,8 +2473,19 @@ public sealed partial class AgentToolExecutor
 
         public string GetText()
         {
+            byte[] bytes;
             lock (_sync)
-                return _builder.ToString();
+                bytes = _bytes.ToArray();
+
+            var text = ProcessOutputDecoder.Decode(bytes);
+            if (text.Length <= _maxChars)
+                return text;
+
+            var cut = _maxChars;
+            if (cut > 0 && char.IsHighSurrogate(text[cut - 1]))
+                cut--;
+            Truncated = true;
+            return text[..cut];
         }
     }
 

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -459,22 +460,54 @@ public sealed class ToolStepPanel : StackPanel
         return panel;
     }
 
+    private static readonly JsonSerializerOptions ArgumentsDisplayOptions = new()
+    {
+        WriteIndented = true,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
+
     private static string FormatArguments(string arguments)
     {
         if (string.IsNullOrWhiteSpace(arguments)) return "{}";
         try
         {
             using var document = JsonDocument.Parse(arguments);
-            return JsonSerializer.Serialize(document.RootElement, new JsonSerializerOptions
+            var nested = TryParseNestedArguments(document.RootElement);
+            if (nested is not null)
             {
-                WriteIndented = true,
-                Encoder = System.Text.Encodings.Web.JavaScriptEncoder.Create(System.Text.Unicode.UnicodeRanges.All)
-            });
+                using (nested)
+                    return JsonSerializer.Serialize(nested.RootElement, ArgumentsDisplayOptions);
+            }
+
+            return JsonSerializer.Serialize(document.RootElement, ArgumentsDisplayOptions);
         }
         catch (JsonException)
         {
             return arguments;
         }
+    }
+
+    private static JsonDocument? TryParseNestedArguments(JsonElement root)
+    {
+        if (root.ValueKind != JsonValueKind.String) return null;
+        var text = root.GetString();
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        var trimmed = text.TrimStart();
+        if (trimmed.Length == 0 || (trimmed[0] != '{' && trimmed[0] != '[')) return null;
+
+        try
+        {
+            var parsed = JsonDocument.Parse(text);
+            if (parsed.RootElement.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
+                return parsed;
+            parsed.Dispose();
+        }
+        catch (JsonException)
+        {
+            // Not double-encoded JSON; display the original string.
+        }
+
+        return null;
     }
 
     private void UpdateHeader()
