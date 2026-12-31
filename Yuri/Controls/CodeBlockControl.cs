@@ -107,13 +107,14 @@ public sealed class CodeBlockControl : Border
             SelectionForegroundBrush = AppTheme.AccentForeground
         };
 
-        var scroll = new ScrollViewer
+        var scroll = new HorizontalWheelScrollViewer
         {
             Content = _codeText,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
             VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
             Padding = new Thickness(10, 8)
         };
+        scroll.ReserveHorizontalScrollbarInset(_codeText);
 
         var grid = new Grid
         {

@@ -442,7 +442,7 @@ internal sealed class MarkdownRenderer
     private Control CreateTableControl(Table table, out Action<Table> update)
     {
         var grid = new Grid();
-        var scrollViewer = new ScrollViewer
+        var scrollViewer = new HorizontalWheelScrollViewer
         {
             Content = grid,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
@@ -450,6 +450,7 @@ internal sealed class MarkdownRenderer
             HorizontalAlignment = HorizontalAlignment.Stretch,
             VerticalAlignment = VerticalAlignment.Top
         };
+        scrollViewer.ReserveHorizontalScrollbarInset(grid);
         AutomationProperties.SetAutomationId(scrollViewer, "Markdown.Table.Scroll");
 
         var border = new Border

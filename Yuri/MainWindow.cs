@@ -234,10 +234,12 @@ public partial class MainWindow : Window
 
         ConfigureWindow();
         Content = BuildUi();
+        InitializeAutoScroll();
         AddHandler(PointerPressedEvent, OnWindowPointerPressed, RoutingStrategies.Tunnel);
         Closing += (_, _) => CancelCurrentRequest();
         Closed += (_, _) =>
         {
+            StopAutoScroll();
             _imageOverlay?.Hide();
             _store.Dispose();
         };
@@ -317,6 +319,7 @@ public partial class MainWindow : Window
             Child = BuildTopBar()
         };
         var messagesView = BuildMessagesView();
+        var autoScrollOverlay = BuildAutoScrollOverlay();
         var composer = new Border
         {
             Background = AppTheme.SurfaceBackground,
@@ -337,9 +340,11 @@ public partial class MainWindow : Window
         };
         Grid.SetRow(topBar, 0);
         Grid.SetRow(messagesView, 1);
+        Grid.SetRow(autoScrollOverlay, 1);
         Grid.SetRow(composer, 2);
         chatArea.Children.Add(topBar);
         chatArea.Children.Add(messagesView);
+        chatArea.Children.Add(autoScrollOverlay);
         chatArea.Children.Add(composer);
 
         return chatArea;
@@ -2536,6 +2541,7 @@ public partial class MainWindow : Window
 
     private void ShowChat(ChatSession chat)
     {
+        StopAutoScroll();
         CancelActiveEdit();
         CloseMentionPopup();
         _chatContextPopup.IsOpen = false;
@@ -2559,7 +2565,29 @@ public partial class MainWindow : Window
 
     private void OnWindowPointerPressed(object? sender, PointerPressedEventArgs e)
     {
-        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+        var point = e.GetCurrentPoint(this);
+        if (point.Properties.IsMiddleButtonPressed)
+        {
+            if (_autoScrollActive)
+            {
+                StopAutoScroll();
+                e.Handled = true;
+                return;
+            }
+
+            if (TryStartAutoScroll(e))
+            {
+                e.Handled = true;
+                return;
+            }
+
+            return;
+        }
+
+        if (_autoScrollActive)
+            StopAutoScroll();
+
+        if (!point.Properties.IsLeftButtonPressed)
             return;
 
         var source = e.Source as Visual;
@@ -3103,6 +3131,13 @@ public partial class MainWindow : Window
         if (e.Key == Key.Escape && _imageOverlay is { IsVisible: true })
         {
             _imageOverlay.Hide();
+            e.Handled = true;
+            return;
+        }
+
+        if (e.Key == Key.Escape && _autoScrollActive)
+        {
+            StopAutoScroll();
             e.Handled = true;
             return;
         }
