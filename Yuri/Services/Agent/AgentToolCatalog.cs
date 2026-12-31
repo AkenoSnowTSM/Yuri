@@ -13,7 +13,10 @@ namespace Yuri.Services.Agent;
 
 public static class AgentToolCatalog
 {
-    private static readonly IReadOnlyList<ChatToolDefinition> BaseDefinitions = new List<ChatToolDefinition>
+    private const string RussianDescriptionHint = "Необязательное краткое описание действия (2–5 слов) на языке пользователя для заголовка карточки инструмента, например «Проверка сетевых интерфейсов».";
+    private const string EnglishDescriptionHint = "Optional short action description (2–5 words) in English for the tool card header, for example \"Check network interfaces\".";
+
+    private static readonly IReadOnlyList<ChatToolDefinition> RussianBaseDefinitions = new List<ChatToolDefinition>
     {
         new(
             AgentToolNames.ListFiles,
@@ -460,7 +463,461 @@ public static class AgentToolCatalog
             """)
     };
 
-    public static IReadOnlyList<ChatToolDefinition> Definitions { get; } = BuildDefinitions();
+    private static readonly IReadOnlyList<ChatToolDefinition> EnglishBaseDefinitions = new List<ChatToolDefinition>
+    {
+        new(
+            AgentToolNames.ListFiles,
+            "Lists files and folders in an allowed directory. The path can be absolute or relative to the allowed working directory.",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "path": { "type": "string", "description": "Directory to list. If omitted, the first allowed directory is used." },
+                "recursive": { "type": "boolean", "description": "List nested files recursively." }
+              }
+            }
+            """),
+        new(
+            AgentToolNames.ReadFile,
+            "Reads a text file with an optional line range (1-based).",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "path": { "type": "string", "description": "Path to the file." },
+                "start_line": { "type": "integer", "description": "First line (1-based)." },
+                "end_line": { "type": "integer", "description": "Last line (inclusive)." }
+              },
+              "required": ["path"]
+            }
+            """),
+        new(
+            AgentToolNames.SearchText,
+            "Searches for a substring or regular expression in text files of an allowed directory and shows line numbers with context.",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "query": { "type": "string", "description": "String or regular expression to search for." },
+                "path": { "type": "string", "description": "Directory or file to search." },
+                "glob": { "type": "string", "description": "File mask, e.g. *.cs." },
+                "use_regex": { "type": "boolean", "description": "Use a regular expression." },
+                "case_sensitive": { "type": "boolean", "description": "Match case." },
+                "context": { "type": "integer", "description": "Number of context lines around a match (0–5, default 1)." },
+                "max_results": { "type": "integer", "description": "Maximum matches (default 100)." }
+              },
+              "required": ["query"]
+            }
+            """),
+        new(
+            AgentToolNames.ReadSkill,
+            "Loads the full instructions of an enabled skill by its id.",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "id": { "type": "string", "description": "Skill identifier from the list of available skills." }
+              },
+              "required": ["id"]
+            }
+            """),
+        new(
+            AgentToolNames.WriteFile,
+            "Creates a new text file or fully overwrites an existing one in an allowed directory.",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "path": { "type": "string", "description": "Path to the file." },
+                "content": { "type": "string", "description": "Full new file content." }
+              },
+              "required": ["path", "content"]
+            }
+            """),
+        new(
+            AgentToolNames.EditFile,
+            "Edits a text file in place: replaces old_text with new_text.",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "path": { "type": "string", "description": "Path to the file." },
+                "old_text": { "type": "string", "description": "Exact text to replace." },
+                "new_text": { "type": "string", "description": "Replacement text." },
+                "replace_all": { "type": "boolean", "description": "Replace all occurrences instead of only a single one." }
+              },
+              "required": ["path", "old_text", "new_text"]
+            }
+            """),
+        new(
+            AgentToolNames.DeleteFile,
+            "Deletes a file in an allowed directory. For a series of similar deletions use batch_delete_files.",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "path": { "type": "string", "description": "Path to the file to delete." }
+              },
+              "required": ["path"]
+            }
+            """),
+        new(
+            AgentToolNames.GetFileInfo,
+            "Returns file or folder metadata: type, size, creation and modification dates.",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "path": { "type": "string", "description": "Path to the file or folder." }
+              },
+              "required": ["path"]
+            }
+            """),
+        new(
+            AgentToolNames.CreateDirectory,
+            "Creates a new folder in an allowed directory (including missing parent folders). For a series of folders use batch_create_directories.",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "path": { "type": "string", "description": "Path to the folder to create." }
+              },
+              "required": ["path"]
+            }
+            """),
+        new(
+            AgentToolNames.DeleteDirectory,
+            "Deletes a folder in an allowed directory. A non-empty folder requires recursive=true. The root allowed folder cannot be deleted.",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "path": { "type": "string", "description": "Path to the folder to delete." },
+                "recursive": { "type": "boolean", "description": "Delete the folder with all its contents (default false)." }
+              },
+              "required": ["path"]
+            }
+            """),
+        new(
+            AgentToolNames.CopyDirectory,
+            "Recursively copies a folder into an allowed directory. If the destination folder exists, overwrite=true is required to merge contents. Copying a folder into itself is forbidden.",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "source": { "type": "string", "description": "Path to the source folder." },
+                "destination": { "type": "string", "description": "Path to the new folder. If an existing folder is specified or the path ends with /, the source folder is copied inside it with its original name." },
+                "overwrite": { "type": "boolean", "description": "Merge with the existing destination folder and overwrite matching files." }
+              },
+              "required": ["source", "destination"]
+            }
+            """),
+        new(
+            AgentToolNames.MoveDirectory,
+            "Moves or renames a folder in an allowed directory. The root allowed folder cannot be moved, and moving a folder into itself is forbidden.",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "source": { "type": "string", "description": "Path to the source folder." },
+                "destination": { "type": "string", "description": "New folder path. If an existing folder is specified or the path ends with /, the folder is moved inside it with its original name." },
+                "overwrite": { "type": "boolean", "description": "Overwrite an existing empty destination folder (optional)." }
+              },
+              "required": ["source", "destination"]
+            }
+            """),
+        new(
+            AgentToolNames.CopyFile,
+            "Copies a file into an allowed directory. For a series of copies use batch_copy_files.",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "source": { "type": "string", "description": "Path to the source file." },
+                "destination": { "type": "string", "description": "Path to the new file." },
+                "overwrite": { "type": "boolean", "description": "Overwrite the destination file if it exists." }
+              },
+              "required": ["source", "destination"]
+            }
+            """),
+        new(
+            AgentToolNames.MoveFile,
+            "Moves or renames a file or folder in an allowed directory. For a series of moves use batch_move_files.",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "source": { "type": "string", "description": "Path to the source file or folder." },
+                "destination": { "type": "string", "description": "New file or folder path." },
+                "overwrite": { "type": "boolean", "description": "Overwrite an existing destination file." }
+              },
+              "required": ["source", "destination"]
+            }
+            """),
+        new(
+            AgentToolNames.BatchCreateDirectories,
+            "Creates several folders in one call (one step and one confirmation card). For a series of similar operations use this tool instead of repeated create_directory calls. Maximum 500 operations. Supports conflict (error/skip/overwrite/rename) and dry_run.",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "operations": {
+                  "type": "array",
+                  "description": "List of folders to create.",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "path": { "type": "string", "description": "Path to the folder to create (including missing parents)." }
+                    },
+                    "required": ["path"]
+                  }
+                },
+                "conflict": { "type": "string", "enum": ["error", "skip", "overwrite", "rename"], "description": "Behavior when the folder already exists: error (default), skip, overwrite (keep existing) or rename (create with a unique name). If the path is occupied by a file, creation still fails except with rename." },
+                "dry_run": { "type": "boolean", "description": "Only validate paths and show a plan with conflicts without creating anything (default false)." }
+              },
+              "required": ["operations"]
+            }
+            """),
+        new(
+            AgentToolNames.BatchCopyFiles,
+            "Copies several files in one call (one step and one confirmation card). For a series of similar copies use this tool instead of repeated copy_file calls. Maximum 500 operations. Supports conflict (error/skip/overwrite/rename) and dry_run.",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "operations": {
+                  "type": "array",
+                  "description": "List of copy operations.",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "source": { "type": "string", "description": "Path to the source file." },
+                      "destination": { "type": "string", "description": "Path to the new file. If an existing folder is specified or the path ends with /, the file is placed inside it with its original name." },
+                      "overwrite": { "type": "boolean", "description": "Overwrite an existing destination file (equivalent to conflict=overwrite for this operation)." }
+                    },
+                    "required": ["source", "destination"]
+                  }
+                },
+                "conflict": { "type": "string", "enum": ["error", "skip", "overwrite", "rename"], "description": "Behavior when the destination file exists: error (default), skip, overwrite or rename." },
+                "dry_run": { "type": "boolean", "description": "Only validate paths and show a plan with conflicts without copying anything (default false)." }
+              },
+              "required": ["operations"]
+            }
+            """),
+        new(
+            AgentToolNames.BatchMoveFiles,
+            "Moves or renames several files and folders in one call (one step and one confirmation card). For a series of similar moves use this tool instead of repeated move_file calls. Maximum 500 operations. Supports conflict (error/skip/overwrite/rename) and dry_run.",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "operations": {
+                  "type": "array",
+                  "description": "List of move/rename operations.",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "source": { "type": "string", "description": "Source file or folder path." },
+                      "destination": { "type": "string", "description": "New file or folder path. For a file, an existing folder or a path ending with / can be specified — the file is placed inside it with its original name." },
+                      "overwrite": { "type": "boolean", "description": "Overwrite an existing destination file (equivalent to conflict=overwrite for this operation)." }
+                    },
+                    "required": ["source", "destination"]
+                  }
+                },
+                "conflict": { "type": "string", "enum": ["error", "skip", "overwrite", "rename"], "description": "Behavior when the destination path exists: error (default), skip, overwrite (files only) or rename." },
+                "dry_run": { "type": "boolean", "description": "Only validate paths and show a plan with conflicts without moving anything (default false)." }
+              },
+              "required": ["operations"]
+            }
+            """),
+        new(
+            AgentToolNames.BatchDeleteFiles,
+            "Deletes several files in one call (one step and one confirmation card). For a series of similar deletions use this tool instead of repeated delete_file calls. Maximum 500 operations. Supports skip_missing and dry_run.",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "operations": {
+                  "type": "array",
+                  "description": "List of files to delete.",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "path": { "type": "string", "description": "Path to the file to delete." }
+                    },
+                    "required": ["path"]
+                  }
+                },
+                "skip_missing": { "type": "boolean", "description": "Skip missing files instead of failing (default false)." },
+                "dry_run": { "type": "boolean", "description": "Only validate paths and show a plan without deleting anything (default false)." }
+              },
+              "required": ["operations"]
+            }
+            """),
+        new(
+            AgentToolNames.ListArchive,
+            "Lists files and their sizes inside a .zip or .7z archive without extracting it.",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "path": { "type": "string", "description": "Path to the .zip or .7z archive." }
+              },
+              "required": ["path"]
+            }
+            """),
+        new(
+            AgentToolNames.ExtractArchive,
+            "Extracts a .zip or .7z archive into a target folder with protection against escaping it.",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "path": { "type": "string", "description": "Path to the .zip or .7z archive." },
+                "destination": { "type": "string", "description": "Folder to extract into. If omitted, the folder next to the archive." },
+                "overwrite": { "type": "boolean", "description": "Overwrite existing files." }
+              },
+              "required": ["path"]
+            }
+            """),
+        new(
+            AgentToolNames.BatchExtractArchive,
+            "Extracts a series of .zip and .7z archives in one call into a target folder with Zip Slip protection. Supports source_dir and/or an explicit archives list, flatten, strip_single_root, conflict (skip/overwrite/rename/error) and dry_run. Maximum 200 archives and 2 GB total.",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "source_dir": { "type": "string", "description": "Folder with .zip and .7z archives. If specified together with archives, the lists are combined." },
+                "archives": {
+                  "type": "array",
+                  "items": { "type": "string" },
+                  "description": "Explicit list of .zip and .7z archive paths."
+                },
+                "pattern": { "type": "string", "description": "File mask for selecting files in source_dir; by default all .zip and .7z files are selected." },
+                "destination": { "type": "string", "description": "Target destination folder. Created if needed only inside allowed directories." },
+                "flatten": { "type": "boolean", "description": "Extract all files flat into destination without preserving the internal structure (default false)." },
+                "strip_single_root": { "type": "boolean", "description": "If the archive contains a single root folder and flatten=false, strip it (default true). If there are several root folders or files in the root, do not strip." },
+                "conflict": { "type": "string", "enum": ["skip", "overwrite", "rename", "error"], "description": "Behavior when names collide in destination: skip (default), overwrite, rename or error." },
+                "dry_run": { "type": "boolean", "description": "Only analyze archives and show a plan with conflicts without writing anything (default false)." }
+              },
+              "required": ["destination"]
+            }
+            """),
+        new(
+            AgentToolNames.CreateArchive,
+            "Packs the specified files or folders into a .zip archive.",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "archive": { "type": "string", "description": "Path to the .zip archive to create." },
+                "sources": {
+                  "type": "array",
+                  "items": { "type": "string" },
+                  "description": "Files or folders to pack."
+                },
+                "overwrite": { "type": "boolean", "description": "Overwrite an existing archive." }
+              },
+              "required": ["archive", "sources"]
+            }
+            """),
+        new(
+            AgentToolNames.ReadImage,
+            "Reads a local image (PNG, JPEG, WebP, GIF) from an allowed directory and passes it to the model for analysis.",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "path": { "type": "string", "description": "Path to the image file." }
+              },
+              "required": ["path"]
+            }
+            """),
+        new(
+            AgentToolNames.FindFiles,
+            "Recursively searches for files and folders in an allowed directory by name or glob mask, respecting exclusions.",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "pattern": { "type": "string", "description": "Name, substring or glob mask, e.g. *.cs, **/*Settings*, *.json." },
+                "path": { "type": "string", "description": "Directory to search. If omitted, the first allowed directory." },
+                "kind": { "type": "string", "enum": ["all", "files", "directories"], "description": "What to search for: all, files or directories." },
+                "max_results": { "type": "integer", "description": "Maximum results (default 100, up to 500)." }
+              },
+              "required": ["pattern"]
+            }
+            """),
+        new(
+            AgentToolNames.RunCommand,
+            "Runs a console command in an allowed working directory and returns exit_code, stdout and stderr.",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "command": { "type": "string", "description": "Command to run in cmd.exe /c." },
+                "working_directory": { "type": "string", "description": "Working directory from the list of allowed folders. If omitted, the first allowed directory." }
+              },
+              "required": ["command"]
+            }
+            """),
+        new(
+            AgentToolNames.FetchUrl,
+            "Fetches a web page via HTTP GET and returns readable text (HTML is stripped of scripts, styles and tags).",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "url": { "type": "string", "description": "Absolute http:// or https:// URL." },
+                "max_chars": { "type": "integer", "description": "Maximum text length (default 12000)." }
+              },
+              "required": ["url"]
+            }
+            """),
+        new(
+            AgentToolNames.WebSearch,
+            "Searches the internet via the public DuckDuckGo HTML interface and returns titles, URLs and snippets.",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "query": { "type": "string", "description": "Search query." },
+                "max_results": { "type": "integer", "description": "Number of results (1–8, default 6)." }
+              },
+              "required": ["query"]
+            }
+            """),
+        new(
+            AgentToolNames.ReadClipboard,
+            "Reads text from the system clipboard.",
+            """
+            {
+              "type": "object",
+              "properties": {}
+            }
+            """),
+        new(
+            AgentToolNames.WriteClipboard,
+            "Writes text to the system clipboard.",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "text": { "type": "string", "description": "Text to write to the clipboard." }
+              },
+              "required": ["text"]
+            }
+            """)
+    };
+
+    private static readonly IReadOnlyList<ChatToolDefinition> RussianDefinitions =
+        BuildDefinitions(RussianBaseDefinitions, RussianDescriptionHint);
+
+    private static readonly IReadOnlyList<ChatToolDefinition> EnglishDefinitions =
+        BuildDefinitions(EnglishBaseDefinitions, EnglishDescriptionHint);
+
+    public static IReadOnlyList<ChatToolDefinition> Definitions =>
+        Loc.CurrentCode == Loc.RussianCode ? RussianDefinitions : EnglishDefinitions;
 
     public sealed record AgentToolCategory(string Id, string TitleKey, IReadOnlyList<string> ToolIds);
 
@@ -520,18 +977,20 @@ public static class AgentToolCatalog
         return AgentToolNames.All.Where(id => !excluded.Contains(id)).ToList();
     }
 
-    private static IReadOnlyList<ChatToolDefinition> BuildDefinitions()
+    private static IReadOnlyList<ChatToolDefinition> BuildDefinitions(
+        IReadOnlyList<ChatToolDefinition> baseDefinitions,
+        string descriptionHint)
     {
-        var result = new List<ChatToolDefinition>(BaseDefinitions.Count);
-        foreach (var definition in BaseDefinitions)
+        var result = new List<ChatToolDefinition>(baseDefinitions.Count);
+        foreach (var definition in baseDefinitions)
         {
-            result.Add(definition with { ParametersSchema = AddDescriptionField(definition.ParametersSchema) });
+            result.Add(definition with { ParametersSchema = AddDescriptionField(definition.ParametersSchema, descriptionHint) });
         }
 
         return result;
     }
 
-    private static string AddDescriptionField(string schema)
+    private static string AddDescriptionField(string schema, string descriptionHint)
     {
         try
         {
@@ -547,7 +1006,7 @@ public static class AgentToolCatalog
                 properties["description"] = new JsonObject
                 {
                     ["type"] = "string",
-                    ["description"] = "Необязательное краткое описание действия (2–5 слов) на языке пользователя для заголовка карточки инструмента, например «Проверка сетевых интерфейсов»."
+                    ["description"] = descriptionHint
                 };
             }
 
@@ -577,43 +1036,62 @@ public static class AgentToolCatalog
             : new HashSet<string>(enabledToolIds, StringComparer.OrdinalIgnoreCase);
         bool Has(params string[] names) => enabled is null || names.Any(enabled.Contains);
 
+        var isEnglish = Loc.CurrentCode != Loc.RussianCode;
         var builder = new StringBuilder();
-        builder.AppendLine("## Режим агента");
-        builder.AppendLine("Ты работаешь в агентском режиме и можешь использовать инструменты для работы с файлами.");
-        builder.AppendLine("- Используй инструменты только в пределах разрешённых директорий.");
-        builder.AppendLine("- Перед изменением файла прочитай его и вноси минимальные точные правки.");
-        builder.AppendLine("- Если инструмент вернул ошибку или пользователь отклонил действие, учти это и продолжи решение.");
-        builder.AppendLine("- Не выдумывай содержимое файлов: проверяй его через read_file и search_text.");
-        builder.AppendLine("- В каждый вызов инструмента добавляй необязательное строковое поле description — краткое описание действия в 2–5 словах на языке пользователя (например, «Проверка сетевых интерфейсов»); оно показывается в заголовке карточки шага.");
+        void Add(string russian, string english) => builder.AppendLine(isEnglish ? english : russian);
+
+        Add("## Режим агента", "## Agent mode");
+        Add("Ты работаешь в агентском режиме и можешь использовать инструменты для работы с файлами.",
+            "You are running in agent mode and can use tools to work with files.");
+        Add("- Используй инструменты только в пределах разрешённых директорий.",
+            "- Use tools only within allowed directories.");
+        Add("- Перед изменением файла прочитай его и вноси минимальные точные правки.",
+            "- Before modifying a file, read it and make minimal, precise edits.");
+        Add("- Если инструмент вернул ошибку или пользователь отклонил действие, учти это и продолжи решение.",
+            "- If a tool returns an error or the user rejects an action, take it into account and continue solving the task.");
+        Add("- Не выдумывай содержимое файлов: проверяй его через read_file и search_text.",
+            "- Do not invent file contents: verify them with read_file and search_text.");
+        Add("- В каждый вызов инструмента добавляй необязательное строковое поле description — краткое описание действия в 2–5 словах на языке пользователя (например, «Проверка сетевых интерфейсов»); оно показывается в заголовке карточки шага.",
+            "- Add the optional string field description to every tool call — a short 2–5 word description of the action in English, matching the app interface language (for example, \"Check network interfaces\"); it is shown in the step card header. Always write this description in English.");
         if (Has(AgentToolNames.ReadImage, AgentToolNames.ListArchive, AgentToolNames.ExtractArchive, AgentToolNames.CreateArchive))
-            builder.AppendLine("- Для изображений используй read_image, для архивов — list_archive, extract_archive и create_archive (.zip и .7z поддерживаются для чтения и распаковки; create_archive создаёт .zip).");
+            Add("- Для изображений используй read_image, для архивов — list_archive, extract_archive и create_archive (.zip и .7z поддерживаются для чтения и распаковки; create_archive создаёт .zip).",
+                "- For images use read_image; for archives use list_archive, extract_archive and create_archive (.zip and .7z are supported for reading and extraction; create_archive creates .zip).");
         if (Has(AgentToolNames.BatchExtractArchive))
         {
-            builder.AppendLine("- Для серии архивов (.zip и .7z) используй batch_extract_archive (один вызов на много архивов), а не вызывай extract_archive по одному.");
-            builder.AppendLine("  В batch_extract_archive: flatten=true извлекает файлы плоско в destination; strip_single_root=true (по умолчанию при flatten=false) срезает единственную корневую папку архива; conflict задаёт поведение при совпадении имён (skip/overwrite/rename/error); dry_run=true только анализирует и показывает план.");
+            Add("- Для серии архивов (.zip и .7z) используй batch_extract_archive (один вызов на много архивов), а не вызывай extract_archive по одному.",
+                "- For a series of archives (.zip and .7z) use batch_extract_archive (one call for many archives) instead of calling extract_archive one by one.");
+            Add("  В batch_extract_archive: flatten=true извлекает файлы плоско в destination; strip_single_root=true (по умолчанию при flatten=false) срезает единственную корневую папку архива; conflict задаёт поведение при совпадении имён (skip/overwrite/rename/error); dry_run=true только анализирует и показывает план.",
+                "  In batch_extract_archive: flatten=true extracts files flat into destination; strip_single_root=true (default when flatten=false) strips a single root folder of the archive; conflict sets the behavior on name collisions (skip/overwrite/rename/error); dry_run=true only analyzes and shows the plan.");
         }
         if (Has(AgentToolNames.BatchMoveFiles, AgentToolNames.BatchCopyFiles, AgentToolNames.BatchDeleteFiles, AgentToolNames.BatchCreateDirectories))
         {
-            builder.AppendLine("- Для серии однотипных файловых операций используй batch_move_files, batch_copy_files, batch_delete_files и batch_create_directories (один вызов на много операций), а не вызывай move_file/copy_file/delete_file/create_directory по одному.");
-            builder.AppendLine("  В них operations — массив операций; conflict задаёт поведение при совпадении имён (error/skip/overwrite/rename, по умолчанию error); dry_run=true только проверяет и показывает план; в batch_delete_files skip_missing=true пропускает отсутствующие файлы. Для move/copy в destination можно указать существующую папку или путь с / на конце — файл будет помещён внутрь неё с исходным именем. Максимум 500 операций за вызов.");
+            Add("- Для серии однотипных файловых операций используй batch_move_files, batch_copy_files, batch_delete_files и batch_create_directories (один вызов на много операций), а не вызывай move_file/copy_file/delete_file/create_directory по одному.",
+                "- For a series of similar file operations use batch_move_files, batch_copy_files, batch_delete_files and batch_create_directories (one call for many operations) instead of calling move_file/copy_file/delete_file/create_directory one by one.");
+            Add("  В них operations — массив операций; conflict задаёт поведение при совпадении имён (error/skip/overwrite/rename, по умолчанию error); dry_run=true только проверяет и показывает план; в batch_delete_files skip_missing=true пропускает отсутствующие файлы. Для move/copy в destination можно указать существующую папку или путь с / на конце — файл будет помещён внутрь неё с исходным именем. Максимум 500 операций за вызов.",
+                "  In them operations is an array of operations; conflict sets the behavior on name collisions (error/skip/overwrite/rename, default error); dry_run=true only validates and shows the plan; in batch_delete_files skip_missing=true skips missing files. For move/copy, destination can be an existing folder or a path ending with / — the file is placed inside it with its original name. Maximum 500 operations per call.");
         }
         if (Has(AgentToolNames.DeleteDirectory, AgentToolNames.CopyDirectory, AgentToolNames.MoveDirectory))
         {
-            builder.AppendLine("- Для папок используй delete_directory (recursive=true для непустой папки; корневую разрешённую папку удалить нельзя), copy_directory и move_directory. Корневую разрешённую папку нельзя удалить или переместить.");
+            Add("- Для папок используй delete_directory (recursive=true для непустой папки; корневую разрешённую папку удалить нельзя), copy_directory и move_directory. Корневую разрешённую папку нельзя удалить или переместить.",
+                "- For folders use delete_directory (recursive=true for a non-empty folder; the root allowed folder cannot be deleted), copy_directory and move_directory. The root allowed folder cannot be deleted or moved.");
         }
         if (Has(AgentToolNames.FindFiles, AgentToolNames.SearchText))
-            builder.AppendLine("- Для поиска файлов используй find_files, для точного поиска по коду — search_text (с use_regex при необходимости).");
+            Add("- Для поиска файлов используй find_files, для точного поиска по коду — search_text (с use_regex при необходимости).",
+                "- Use find_files to search for files and search_text for exact code search (with use_regex when needed).");
         if (Has(AgentToolNames.WebSearch, AgentToolNames.FetchUrl, AgentToolNames.RunCommand, AgentToolNames.ReadClipboard, AgentToolNames.WriteClipboard))
-            builder.AppendLine("- Для документации используй web_search и fetch_url, для команд — run_command, для обмена текстом — read_clipboard и write_clipboard.");
+            Add("- Для документации используй web_search и fetch_url, для команд — run_command, для обмена текстом — read_clipboard и write_clipboard.",
+                "- Use web_search and fetch_url for documentation, run_command for commands, and read_clipboard and write_clipboard for text exchange.");
         if (enabled is not null)
-            builder.AppendLine("- В этом чате доступны только инструменты из переданного списка; не вызывай отключённые инструменты.");
+            Add("- В этом чате доступны только инструменты из переданного списка; не вызывай отключённые инструменты.",
+                "- Only the tools from the provided list are available in this chat; do not call disabled tools.");
         builder.AppendLine();
-        builder.AppendLine("## Доступные навыки");
-        builder.AppendLine("Полную инструкцию навыка можно загрузить инструментом read_skill по его id.");
+        Add("## Доступные навыки", "## Available skills");
+        Add("Полную инструкцию навыка можно загрузить инструментом read_skill по его id.",
+            "The full instructions of a skill can be loaded with the read_skill tool by its id.");
 
         if (skills.Count == 0)
         {
-            builder.AppendLine("- Навыки в этом чате не подключены.");
+            Add("- Навыки в этом чате не подключены.", "- No skills are enabled in this chat.");
         }
         else
         {
