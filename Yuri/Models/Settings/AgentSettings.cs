@@ -6,7 +6,7 @@ namespace Yuri.Models.Settings;
 
 public class AgentSettings
 {
-    public const int CurrentPolicyVersion = 4;
+    public const int CurrentPolicyVersion = 5;
     public const int MinToolStepsPerResponse = 5;
     public const int MaxToolStepsPerResponseLimit = 200;
     public const int DefaultToolStepsPerResponse = 20;
@@ -41,6 +41,12 @@ public class AgentSettings
         ".env"
     };
 
+    /// <summary>
+    /// Инструменты, доступные агентy в новых чатах по умолчанию.
+    /// Изменения глобальных настроек не затрагивают уже существующие чаты.
+    /// </summary>
+    public List<string> EnabledToolIds { get; set; } = AgentToolNames.All.ToList();
+
     public List<string> DefaultSkillIds { get; set; } = new();
     public bool DefaultSkillsInitialized { get; set; }
 
@@ -56,6 +62,7 @@ public class AgentSettings
             AllowedDirectories = AllowedDirectories.ToList(),
             IncludePatterns = IncludePatterns.ToList(),
             ExcludePatterns = ExcludePatterns.ToList(),
+            EnabledToolIds = EnabledToolIds.ToList(),
             DefaultSkillIds = DefaultSkillIds.ToList(),
             DefaultSkillsInitialized = DefaultSkillsInitialized
         };

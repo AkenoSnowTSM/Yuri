@@ -15,6 +15,8 @@ public static class AppPaths
 
     public static string ChatsDirectory => Path.Combine(DataDirectory, "chats");
 
+    public static string SnapshotsDirectory => Path.Combine(DataDirectory, "snapshots");
+
     public static string SettingsPath => Path.Combine(DataDirectory, "settings.json");
 
     public static string SkillsDirectory => Path.Combine(AppDataDirectory, "Skills");

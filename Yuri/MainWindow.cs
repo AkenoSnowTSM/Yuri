@@ -164,6 +164,7 @@ public partial class MainWindow : Window
     private readonly IChatTransport _transport;
     private readonly ChatStore _store;
     private readonly SettingsStore _settingsStore;
+    private readonly FileSnapshotStore _fileSnapshots = new();
     private AppSettings _settings;
     private readonly List<ChatSession> _chats = new();
     private ChatSession _activeChat = null!;
@@ -194,6 +195,11 @@ public partial class MainWindow : Window
     private Button _autopilotProfileButton = null!;
     private Button _chatContextChip = null!;
     private Popup _chatContextPopup = null!;
+    private Button _chatToolsChip = null!;
+    private Popup _chatToolsPopup = null!;
+    private readonly Dictionary<string, CheckBox> _chatToolsChecks = new(StringComparer.OrdinalIgnoreCase);
+    private TextBlock? _chatToolsCountText;
+    private bool _updatingChatToolsUi;
     private Popup _mentionPopup = null!;
     private StackPanel _mentionList = null!;
     private readonly List<MentionSuggestion> _mentionSuggestions = new();
@@ -249,18 +255,45 @@ public partial class MainWindow : Window
         ShowChat(_activeChat);
     }
 
+    private ChatSession CreateNewChatSession()
+    {
+        return new ChatSession
+        {
+            Title = DefaultChatTitle,
+            ConfirmationMode = _settings.Agent.DefaultConfirmationMode,
+            EnabledSkillIds = _settings.Agent.DefaultSkillIds.ToList(),
+            EnabledToolIds = AgentToolAvailability.GetGlobalToolIds(_settings.Agent)
+        };
+    }
+
     private void LoadChats()
     {
         _chats.AddRange(_store.LoadChats());
 
+        // Фиксируем глобальные наборы инструментов и навыков в существующих чатах,
+        // чтобы последующие изменения общих настроек их не затрагивали.
+        foreach (var chat in _chats)
+        {
+            var changed = false;
+            if (chat.EnabledSkillIds is null)
+            {
+                chat.EnabledSkillIds = _settings.Agent.DefaultSkillIds.ToList();
+                changed = true;
+            }
+
+            if (chat.EnabledToolIds is null)
+            {
+                chat.EnabledToolIds = AgentToolAvailability.GetGlobalToolIds(_settings.Agent);
+                changed = true;
+            }
+
+            if (changed)
+                _store.SaveChat(chat);
+        }
+
         if (_chats.Count == 0)
         {
-            var initialChat = new ChatSession
-            {
-                Title = DefaultChatTitle,
-                ConfirmationMode = _settings.Agent.DefaultConfirmationMode,
-                EnabledSkillIds = _settings.Agent.DefaultSkillIds.ToList()
-            };
+            var initialChat = CreateNewChatSession();
             _chats.Add(initialChat);
             _store.SaveChat(initialChat);
         }
@@ -634,6 +667,17 @@ public partial class MainWindow : Window
         Avalonia.Automation.AutomationProperties.SetName(_chatContextChip, Loc.T("main.context_chip_name"));
         _chatContextChip.Click += OnChatContextChipClicked;
 
+        _chatToolsChip = new Button
+        {
+            Content = Loc.T("main.tools_chip"),
+            FontSize = 12,
+            Padding = new Thickness(8, 4),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        Avalonia.Automation.AutomationProperties.SetAutomationId(_chatToolsChip, "Composer.ChatTools");
+        Avalonia.Automation.AutomationProperties.SetName(_chatToolsChip, Loc.T("main.tools_chip_name"));
+        _chatToolsChip.Click += OnChatToolsChipClicked;
+
         _agentControlsPanel = new StackPanel
         {
             Orientation = Orientation.Horizontal,
@@ -643,6 +687,7 @@ public partial class MainWindow : Window
         };
         _agentControlsPanel.Children.Add(profilePanel);
         _agentControlsPanel.Children.Add(_chatContextChip);
+        _agentControlsPanel.Children.Add(_chatToolsChip);
 
         var leftControls = new StackPanel
         {
@@ -658,6 +703,13 @@ public partial class MainWindow : Window
             Placement = PlacementMode.TopEdgeAlignedLeft,
             IsLightDismissEnabled = true,
             PlacementTarget = _chatContextChip
+        };
+
+        _chatToolsPopup = new Popup
+        {
+            Placement = PlacementMode.TopEdgeAlignedLeft,
+            IsLightDismissEnabled = true,
+            PlacementTarget = _chatToolsChip
         };
 
         _mentionList = new StackPanel
@@ -706,6 +758,7 @@ public partial class MainWindow : Window
         composer.Children.Add(inputRow);
         composer.Children.Add(bottomRow);
         composer.Children.Add(_chatContextPopup);
+        composer.Children.Add(_chatToolsPopup);
         composer.Children.Add(_mentionPopup);
 
         UpdateComposerAgentUi();
@@ -757,6 +810,7 @@ public partial class MainWindow : Window
             ApplySegmentedButtonStyle(_manualProfileButton, _activeChat.ConfirmationMode == AgentConfirmationMode.Manual);
             ApplySegmentedButtonStyle(_autopilotProfileButton, _activeChat.ConfirmationMode == AgentConfirmationMode.Autopilot);
             UpdateChatContextChip();
+            UpdateChatToolsChip();
         }
 
         var canChangeMode = _cts is null;
@@ -765,6 +819,7 @@ public partial class MainWindow : Window
         _manualProfileButton.IsEnabled = canChangeMode;
         _autopilotProfileButton.IsEnabled = canChangeMode;
         _chatContextChip.IsEnabled = canChangeMode;
+        _chatToolsChip.IsEnabled = canChangeMode;
     }
 
     private void UpdateChatContextChip()
@@ -804,10 +859,8 @@ public partial class MainWindow : Window
         }
 
         _activeChat.Mode = mode;
-        if (mode == AgentMode.Agent && _activeChat.EnabledSkillIds is null)
-            _activeChat.EnabledSkillIds = _settings.Agent.DefaultSkillIds.ToList();
-
         _chatContextPopup.IsOpen = false;
+        _chatToolsPopup.IsOpen = false;
         _store.SaveChat(_activeChat);
         UpdateComposerAgentUi();
         RefreshContextUsage();
@@ -849,6 +902,7 @@ public partial class MainWindow : Window
             return;
         }
 
+        _chatToolsPopup.IsOpen = false;
         RefreshChatContextPanel();
         _chatContextPopup.IsOpen = true;
     }
@@ -857,6 +911,254 @@ public partial class MainWindow : Window
     {
         if (_activeChat is null) return;
         _chatContextPopup.Child = BuildChatContextPanel(_activeChat);
+    }
+
+    private void OnChatToolsChipClicked(object? sender, RoutedEventArgs e)
+    {
+        if (_cts is not null || _activeChat is null) return;
+
+        if (_chatToolsPopup.IsOpen)
+        {
+            _chatToolsPopup.IsOpen = false;
+            return;
+        }
+
+        _chatContextPopup.IsOpen = false;
+        RefreshChatToolsPanel();
+        _chatToolsPopup.IsOpen = true;
+    }
+
+    private void RefreshChatToolsPanel()
+    {
+        if (_activeChat is null) return;
+        _chatToolsPopup.Child = BuildChatToolsPanel(_activeChat);
+    }
+
+    private Control BuildChatToolsPanel(ChatSession chat)
+    {
+        _chatToolsChecks.Clear();
+        var root = new StackPanel
+        {
+            Orientation = Orientation.Vertical,
+            Spacing = 10
+        };
+
+        var headerText = new TextBlock
+        {
+            Text = Loc.T("chat_tools.title"),
+            Foreground = AppTheme.Foreground,
+            FontSize = 14,
+            FontWeight = FontWeight.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var closeButton = new Button
+        {
+            Content = "✕",
+            FontSize = 11,
+            Padding = new Thickness(8, 2),
+            Background = Brushes.Transparent,
+            BorderBrush = Brushes.Transparent,
+            BorderThickness = new Thickness(0)
+        };
+        closeButton.Resources["ButtonBackground"] = Brushes.Transparent;
+        closeButton.Resources["ButtonBackgroundPointerOver"] = AppTheme.AccentHoverBrush;
+        closeButton.Resources["ButtonBackgroundPressed"] = AppTheme.AccentBrush;
+        closeButton.Resources["ButtonBorderBrush"] = Brushes.Transparent;
+        closeButton.Resources["ButtonBorderBrushPointerOver"] = Brushes.Transparent;
+        closeButton.Resources["ButtonBorderBrushPressed"] = Brushes.Transparent;
+        closeButton.Click += (_, _) => _chatToolsPopup.IsOpen = false;
+        Avalonia.Automation.AutomationProperties.SetAutomationId(closeButton, "Composer.ChatTools.Close");
+        Avalonia.Automation.AutomationProperties.SetName(closeButton, Loc.T("chat_tools.close_name"));
+
+        var header = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,Auto")
+        };
+        Grid.SetColumn(headerText, 0);
+        Grid.SetColumn(closeButton, 1);
+        header.Children.Add(headerText);
+        header.Children.Add(closeButton);
+        root.Children.Add(header);
+
+        if (chat.Messages.Count > 0)
+        {
+            var warning = new Border
+            {
+                Background = AppTheme.WarningBackground,
+                BorderBrush = AppTheme.WarningBrush,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(8, 6),
+                Child = new TextBlock
+                {
+                    Text = Loc.T("chat_tools.warning"),
+                    Foreground = AppTheme.WarningBrush,
+                    FontSize = 11,
+                    TextWrapping = TextWrapping.Wrap
+                }
+            };
+            Avalonia.Automation.AutomationProperties.SetAutomationId(warning, "Composer.ChatTools.Warning");
+            root.Children.Add(warning);
+        }
+
+        var effective = new HashSet<string>(
+            AgentToolAvailability.GetEffectiveToolIds(chat, _settings.Agent),
+            StringComparer.OrdinalIgnoreCase);
+
+        var countText = new TextBlock
+        {
+            Foreground = AppTheme.SecondaryForeground,
+            FontSize = 11,
+            TextWrapping = TextWrapping.Wrap
+        };
+        _chatToolsCountText = countText;
+        countText.Text = Loc.F("chat_tools.count", effective.Count, AgentToolNames.All.Length);
+
+        var allButton = new Button
+        {
+            Content = Loc.T("chat_tools.enable_all"),
+            FontSize = 11,
+            Padding = new Thickness(8, 3)
+        };
+        Avalonia.Automation.AutomationProperties.SetAutomationId(allButton, "Composer.ChatTools.EnableAll");
+        allButton.Click += (_, _) => SetChatTools(chat, AgentToolNames.All);
+
+        var filesButton = new Button
+        {
+            Content = Loc.T("chat_tools.files_only"),
+            FontSize = 11,
+            Padding = new Thickness(8, 3)
+        };
+        Avalonia.Automation.AutomationProperties.SetAutomationId(filesButton, "Composer.ChatTools.FilesOnly");
+        filesButton.Click += (_, _) => SetChatTools(chat, AgentToolCatalog.GetFileOnlyToolIds());
+
+        var presetButtons = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6
+        };
+        presetButtons.Children.Add(allButton);
+        presetButtons.Children.Add(filesButton);
+        root.Children.Add(presetButtons);
+        root.Children.Add(countText);
+        root.Children.Add(new TextBlock
+        {
+            Text = Loc.T("chat_tools.hint"),
+            Foreground = AppTheme.SecondaryForeground,
+            FontSize = 10.5,
+            TextWrapping = TextWrapping.Wrap
+        });
+
+        foreach (var category in AgentToolCatalog.Categories)
+        {
+            var categoryPanel = new StackPanel { Spacing = 3 };
+            foreach (var toolId in category.ToolIds)
+            {
+                var check = new CheckBox
+                {
+                    IsChecked = effective.Contains(toolId),
+                    Content = $"{AgentPolicy.GetToolTitle(toolId)} · {toolId}",
+                    Foreground = AppTheme.Foreground,
+                    FontSize = 11.5
+                };
+                Avalonia.Automation.AutomationProperties.SetAutomationId(check, $"Composer.ChatTools.Tool.{toolId}");
+                Avalonia.Automation.AutomationProperties.SetName(check, toolId);
+                check.IsCheckedChanged += (_, _) =>
+                {
+                    if (_updatingChatToolsUi) return;
+                    if (check.IsChecked is not bool enabled) return;
+                    SetChatTool(chat, toolId, enabled);
+                };
+                _chatToolsChecks[toolId] = check;
+                categoryPanel.Children.Add(check);
+            }
+
+            root.Children.Add(CreateContextSection(Loc.T(category.TitleKey), categoryPanel));
+        }
+
+        var border = new Border
+        {
+            Background = AppTheme.SurfaceElevated,
+            BorderBrush = AppTheme.BorderBrush,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(12),
+            Child = new ScrollViewer
+            {
+                Content = root,
+                Width = 420,
+                MaxHeight = 520,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+            }
+        };
+        Avalonia.Automation.AutomationProperties.SetAutomationId(border, "Composer.ChatTools.Panel");
+        return border;
+    }
+
+    private void SetChatTool(ChatSession chat, string toolId, bool enabled)
+    {
+        var current = new HashSet<string>(
+            AgentToolAvailability.GetEffectiveToolIds(chat, _settings.Agent),
+            StringComparer.OrdinalIgnoreCase);
+        if (enabled)
+            current.Add(toolId);
+        else
+            current.Remove(toolId);
+
+        chat.EnabledToolIds = AgentToolNames.All.Where(current.Contains).ToList();
+        _store.SaveChat(chat);
+        UpdateChatToolsChip();
+        UpdateChatToolsCount(chat);
+    }
+
+    private void SetChatTools(ChatSession chat, IEnumerable<string> toolIds)
+    {
+        chat.EnabledToolIds = AgentToolAvailability.Normalize(toolIds);
+        _store.SaveChat(chat);
+        UpdateChatToolsChip();
+        if (ReferenceEquals(chat, _activeChat))
+            SyncChatToolsPanel(chat);
+    }
+
+    private void SyncChatToolsPanel(ChatSession chat)
+    {
+        var effective = new HashSet<string>(
+            AgentToolAvailability.GetEffectiveToolIds(chat, _settings.Agent),
+            StringComparer.OrdinalIgnoreCase);
+
+        _updatingChatToolsUi = true;
+        try
+        {
+            foreach (var (toolId, check) in _chatToolsChecks)
+                check.IsChecked = effective.Contains(toolId);
+        }
+        finally
+        {
+            _updatingChatToolsUi = false;
+        }
+
+        UpdateChatToolsCount(chat);
+    }
+
+    private void UpdateChatToolsCount(ChatSession chat)
+    {
+        if (_chatToolsCountText is null) return;
+
+        var enabledCount = AgentToolAvailability.GetEffectiveToolIds(chat, _settings.Agent).Count;
+        _chatToolsCountText.Text = Loc.F("chat_tools.count", enabledCount, AgentToolNames.All.Length);
+    }
+
+    private void UpdateChatToolsChip()
+    {
+        if (_chatToolsChip is null || _activeChat is null) return;
+
+        var enabledCount = AgentToolAvailability.GetEffectiveToolIds(_activeChat, _settings.Agent).Count;
+        var total = AgentToolNames.All.Length;
+        _chatToolsChip.Content = enabledCount == total
+            ? Loc.T("main.tools_chip")
+            : Loc.F("main.tools_chip_count", enabledCount, total);
+        ToolTip.SetTip(_chatToolsChip, Loc.F("main.tools_tooltip", enabledCount, total));
     }
 
     private Control BuildChatContextPanel(ChatSession chat)
@@ -1157,6 +1459,17 @@ public partial class MainWindow : Window
             FontSize = 10.5,
             TextWrapping = TextWrapping.Wrap
         });
+
+        if (chat.Messages.Count > 0)
+        {
+            panel.Children.Add(new TextBlock
+            {
+                Text = Loc.T("chat_context.skills_warning"),
+                Foreground = AppTheme.WarningBrush,
+                FontSize = 10.5,
+                TextWrapping = TextWrapping.Wrap
+            });
+        }
 
         foreach (var skill in skills)
         {
@@ -1831,10 +2144,12 @@ public partial class MainWindow : Window
             chat,
             supportsVision: activeProfile?.SupportsVision ?? true,
             clipboardReader: ReadClipboardText,
-            clipboardWriter: WriteClipboardText);
+            clipboardWriter: WriteClipboardText,
+            snapshotRecorder: _fileSnapshots);
         var skills = SkillService.GetEnabledSkills(chat, _settings.Agent);
-        var systemPromptSuffix = AgentToolCatalog.BuildSystemPromptSuffix(skills);
-        var tools = AgentToolCatalog.GetDefinitionsForAgent();
+        var enabledToolIds = AgentToolAvailability.GetEffectiveToolIds(chat, _settings.Agent);
+        var systemPromptSuffix = AgentToolCatalog.BuildSystemPromptSuffix(skills, enabledToolIds);
+        var tools = AgentToolCatalog.GetDefinitionsForAgent(enabledToolIds);
         var round = 0;
         var emptyFinalRetries = 0;
         string? systemReminder = null;
@@ -2014,11 +2329,13 @@ public partial class MainWindow : Window
             ct.ThrowIfCancellationRequested();
             var call = calls[index];
             if (IsParallelReadOnlyTool(call.Name)
+                && IsToolEnabled(chat, call.Name)
                 && !AgentPolicy.RequiresConfirmation(_settings.Agent, chat, call.Name))
             {
                 var run = new List<ChatToolCall>();
                 while (index < calls.Count
                        && IsParallelReadOnlyTool(calls[index].Name)
+                       && IsToolEnabled(chat, calls[index].Name)
                        && !AgentPolicy.RequiresConfirmation(_settings.Agent, chat, calls[index].Name))
                 {
                     run.Add(calls[index]);
@@ -2072,6 +2389,9 @@ public partial class MainWindow : Window
             _scroll.ScrollToEnd();
         }
     }
+
+    private bool IsToolEnabled(ChatSession chat, string toolName) =>
+        AgentToolAvailability.IsEnabled(toolName, chat, _settings.Agent);
 
     private async Task ExecuteReadOnlyToolBatchAsync(
         ChatSession chat,
@@ -2192,6 +2512,7 @@ public partial class MainWindow : Window
                 step.Result = item.Result ?? "";
                 step.Summary = item.Prepared.CompletedText;
                 step.ImagePath = item.Prepared.ImagePath;
+                step.SnapshotId = item.Prepared.SnapshotId;
             }
 
             step.DurationMs = (long)Math.Round(item.Stopwatch.Elapsed.TotalMilliseconds);
@@ -2252,6 +2573,16 @@ public partial class MainWindow : Window
         AppendToolStepPanel(view.BlocksPanel, panel);
         _scroll.ScrollToEnd();
 
+        if (!IsToolEnabled(chat, call.Name))
+        {
+            step.Status = AgentToolStatus.Failed;
+            step.Result = Loc.F("main.tool.disabled_result", call.Name);
+            step.Summary = Loc.F("main.tool.disabled_summary", call.Name);
+            panel.ApplyStep(step);
+            _store.UpdateMessage(assistantMessage);
+            return;
+        }
+
         var stopwatch = Stopwatch.StartNew();
         try
         {
@@ -2291,6 +2622,7 @@ public partial class MainWindow : Window
             step.Result = result;
             step.Summary = prepared.CompletedText;
             step.ImagePath = prepared.ImagePath;
+            step.SnapshotId = prepared.SnapshotId;
             panel.ApplyStep(step);
         }
         catch (OperationCanceledException)
@@ -2458,6 +2790,7 @@ public partial class MainWindow : Window
         ClearPendingReferences();
         HideNotice();
         _chatContextPopup.IsOpen = false;
+        _chatToolsPopup.IsOpen = false;
         _activeChat = chat;
         RefreshHistoryPanel();
         ShowChat(chat);
@@ -2470,13 +2803,9 @@ public partial class MainWindow : Window
         ClearPendingReferences();
         HideNotice();
         _chatContextPopup.IsOpen = false;
+        _chatToolsPopup.IsOpen = false;
 
-        var chat = new ChatSession
-        {
-            Title = DefaultChatTitle,
-            ConfirmationMode = _settings.Agent.DefaultConfirmationMode,
-            EnabledSkillIds = _settings.Agent.DefaultSkillIds.ToList()
-        };
+        var chat = CreateNewChatSession();
         _chats.Insert(0, chat);
         _activeChat = chat;
         _store.SaveChat(chat);
@@ -2504,12 +2833,7 @@ public partial class MainWindow : Window
 
         if (_chats.Count == 0)
         {
-            var newChat = new ChatSession
-            {
-                Title = DefaultChatTitle,
-                ConfirmationMode = _settings.Agent.DefaultConfirmationMode,
-                EnabledSkillIds = _settings.Agent.DefaultSkillIds.ToList()
-            };
+            var newChat = CreateNewChatSession();
             _chats.Add(newChat);
             _activeChat = newChat;
             _store.SaveChat(newChat);
@@ -2545,6 +2869,7 @@ public partial class MainWindow : Window
         CancelActiveEdit();
         CloseMentionPopup();
         _chatContextPopup.IsOpen = false;
+        _chatToolsPopup.IsOpen = false;
         _messages.Children.Clear();
         _messageViews.Clear();
 

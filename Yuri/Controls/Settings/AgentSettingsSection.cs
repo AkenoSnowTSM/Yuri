@@ -13,6 +13,7 @@ using Yuri.Localization;
 using Yuri.Models;
 using Yuri.Models.Settings;
 using Yuri.Services;
+using Yuri.Services.Agent;
 using static Yuri.Styles.AppTheme;
 
 namespace Yuri.Controls.Settings;
@@ -33,6 +34,9 @@ public class AgentSettingsSection : ISettingsCategory
         (AgentToolNames.DeleteFile, "settings.agent.tool.delete_file"),
         (AgentToolNames.GetFileInfo, "settings.agent.tool.get_file_info"),
         (AgentToolNames.CreateDirectory, "settings.agent.tool.create_directory"),
+        (AgentToolNames.DeleteDirectory, "settings.agent.tool.delete_directory"),
+        (AgentToolNames.CopyDirectory, "settings.agent.tool.copy_directory"),
+        (AgentToolNames.MoveDirectory, "settings.agent.tool.move_directory"),
         (AgentToolNames.CopyFile, "settings.agent.tool.copy_file"),
         (AgentToolNames.MoveFile, "settings.agent.tool.move_file"),
         (AgentToolNames.BatchCreateDirectories, "settings.agent.tool.batch_create_directories"),
@@ -55,6 +59,7 @@ public class AgentSettingsSection : ISettingsCategory
     private readonly AgentSettings _settings;
     private readonly Dictionary<string, CheckBox> _manualChecks = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, CheckBox> _autopilotChecks = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, CheckBox> _enabledToolChecks = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, CheckBox> _skillChecks = new(StringComparer.OrdinalIgnoreCase);
 
     private ComboBox _defaultModeCombo = null!;
@@ -66,6 +71,7 @@ public class AgentSettingsSection : ISettingsCategory
     private TextBox _excludeBox = null!;
     private StackPanel _skillsPanel = null!;
     private TextBlock _skillsStatus = null!;
+    private TextBlock _enabledToolsStatus = null!;
     private bool _loadingSkills;
 
     public string Title => Loc.T("settings.agent.title");
@@ -83,6 +89,7 @@ public class AgentSettingsSection : ISettingsCategory
         var root = new StackPanel { Spacing = GroupSpacing };
         root.Children.Add(CreateDefaultsGroup());
         root.Children.Add(CreateStepLimitGroup());
+        root.Children.Add(CreateActiveToolsGroup());
         root.Children.Add(CreatePolicyGroup());
         root.Children.Add(CreateDirectoriesGroup());
         root.Children.Add(CreateFiltersGroup());
@@ -126,6 +133,10 @@ public class AgentSettingsSection : ISettingsCategory
 
         _settings.IncludePatterns = ParsePatterns(_includeBox.Text);
         _settings.ExcludePatterns = ParsePatterns(_excludeBox.Text);
+
+        _settings.EnabledToolIds = AgentToolNames.All
+            .Where(name => _enabledToolChecks.TryGetValue(name, out var check) && check.IsChecked == true)
+            .ToList();
 
         _settings.DefaultSkillIds = _skillChecks
             .Where(pair => pair.Value.IsChecked == true)
@@ -194,6 +205,94 @@ public class AgentSettingsSection : ISettingsCategory
             AgentSettings.DefaultToolStepsPerResponse)));
 
         return CreateGroup(Loc.T("settings.agent.steps.group"), panel);
+    }
+
+    private Control CreateActiveToolsGroup()
+    {
+        var enabledSet = new HashSet<string>(
+            AgentToolAvailability.Normalize(_settings.EnabledToolIds),
+            StringComparer.OrdinalIgnoreCase);
+        var panel = new StackPanel { Spacing = 8 };
+
+        _enabledToolsStatus = CreateHint("");
+        void UpdateStatus()
+        {
+            var enabledCount = _enabledToolChecks.Values.Count(check => check.IsChecked == true);
+            _enabledToolsStatus.Text = Loc.F("settings.agent.tools.count", enabledCount, _enabledToolChecks.Count);
+        }
+
+        var enableAllButton = new Button
+        {
+            Content = Loc.T("settings.agent.tools.enable_all"),
+            FontSize = 11,
+            Padding = new Thickness(8, 3)
+        };
+        AutomationProperties.SetAutomationId(enableAllButton, "Settings.Agent.EnableAllTools");
+        enableAllButton.Click += (_, _) =>
+        {
+            foreach (var check in _enabledToolChecks.Values)
+                check.IsChecked = true;
+            UpdateStatus();
+        };
+
+        var disableAllButton = new Button
+        {
+            Content = Loc.T("settings.agent.tools.disable_all"),
+            FontSize = 11,
+            Padding = new Thickness(8, 3)
+        };
+        AutomationProperties.SetAutomationId(disableAllButton, "Settings.Agent.DisableAllTools");
+        disableAllButton.Click += (_, _) =>
+        {
+            foreach (var check in _enabledToolChecks.Values)
+                check.IsChecked = false;
+            UpdateStatus();
+        };
+
+        var buttons = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6
+        };
+        buttons.Children.Add(enableAllButton);
+        buttons.Children.Add(disableAllButton);
+
+        panel.Children.Add(buttons);
+        panel.Children.Add(_enabledToolsStatus);
+
+        foreach (var category in AgentToolCatalog.Categories)
+        {
+            var categoryPanel = new StackPanel { Spacing = 3 };
+            categoryPanel.Children.Add(new TextBlock
+            {
+                Text = Loc.T(category.TitleKey),
+                Foreground = SecondaryForeground,
+                FontSize = 11.5,
+                FontWeight = FontWeight.SemiBold
+            });
+
+            foreach (var toolId in category.ToolIds)
+            {
+                var check = new CheckBox
+                {
+                    IsChecked = enabledSet.Contains(toolId),
+                    Content = $"{AgentPolicy.GetToolTitle(toolId)} ({toolId})",
+                    Foreground = Foreground,
+                    FontSize = 12
+                };
+                AutomationProperties.SetAutomationId(check, $"Settings.Agent.EnabledTool.{toolId}");
+                AutomationProperties.SetName(check, toolId);
+                check.IsCheckedChanged += (_, _) => UpdateStatus();
+                _enabledToolChecks[toolId] = check;
+                categoryPanel.Children.Add(check);
+            }
+
+            panel.Children.Add(categoryPanel);
+        }
+
+        UpdateStatus();
+        panel.Children.Add(CreateHint(Loc.T("settings.agent.tools.hint")));
+        return CreateGroup(Loc.T("settings.agent.tools.group"), panel);
     }
 
     private Control CreatePolicyGroup()

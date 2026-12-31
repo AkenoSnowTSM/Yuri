@@ -35,6 +35,9 @@ public static class AgentToolNames
     public const string DeleteFile = "delete_file";
     public const string GetFileInfo = "get_file_info";
     public const string CreateDirectory = "create_directory";
+    public const string DeleteDirectory = "delete_directory";
+    public const string CopyDirectory = "copy_directory";
+    public const string MoveDirectory = "move_directory";
     public const string CopyFile = "copy_file";
     public const string MoveFile = "move_file";
     public const string BatchCreateDirectories = "batch_create_directories";
@@ -64,6 +67,9 @@ public static class AgentToolNames
         DeleteFile,
         GetFileInfo,
         CreateDirectory,
+        DeleteDirectory,
+        CopyDirectory,
+        MoveDirectory,
         CopyFile,
         MoveFile,
         BatchCreateDirectories,
@@ -115,6 +121,7 @@ public class AgentToolStep
     public int AddedLines { get; set; }
     public int RemovedLines { get; set; }
     public long DurationMs { get; set; }
+    public string? SnapshotId { get; set; }
 
     public AgentToolStep Clone()
     {
@@ -133,7 +140,8 @@ public class AgentToolStep
             Diff = Diff,
             AddedLines = AddedLines,
             RemovedLines = RemovedLines,
-            DurationMs = DurationMs
+            DurationMs = DurationMs,
+            SnapshotId = SnapshotId
         };
     }
 }

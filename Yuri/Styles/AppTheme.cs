@@ -23,6 +23,8 @@ public static class AppTheme
     public static readonly IBrush SeparatorBrush = CreateBrush("#4C4C56");
     public static readonly IBrush ErrorBrush = CreateBrush("#E57373");
     public static readonly IBrush ErrorBubbleBackground = CreateBrush("#3A2A2E");
+    public static readonly IBrush WarningBrush = CreateBrush("#F0C36D");
+    public static readonly IBrush WarningBackground = CreateBrush("#3A3324");
     public static readonly IBrush DiffAddedBrush = CreateBrush("#8ED8A8");
     public static readonly IBrush DiffAddedBackground = CreateBrush("#24382C");
     public static readonly IBrush DiffRemovedBrush = CreateBrush("#F08E98");
@@ -175,10 +177,35 @@ public static class AppTheme
         resources["ButtonSpinnerBackground"] = InputBackground;
         resources["ButtonSpinnerForeground"] = Foreground;
         resources["ButtonSpinnerBorderBrush"] = BorderBrush;
+
+        resources["ScrollBarPanningThumbBackground"] = AccentBrush;
+        resources["ScrollBarThumbBackgroundColor"] = Color.Parse("#E8A4C0");
+        resources["ScrollBarThumbFillPointerOver"] = AccentHoverBrush;
+        resources["ScrollBarThumbFillPressed"] = AccentHoverStrongBrush;
+        resources["ScrollBarThumbFillDisabled"] = DisabledForeground;
+        resources["ScrollBarTrackFill"] = InputBackground;
+        resources["ScrollBarTrackFillPointerOver"] = InputBackground;
+        resources["ScrollBarTrackStroke"] = Brushes.Transparent;
+        resources["ScrollBarTrackStrokePointerOver"] = Brushes.Transparent;
+        resources["ScrollBarButtonArrowForeground"] = SecondaryForeground;
+        resources["ScrollBarButtonArrowForegroundPointerOver"] = AccentBrush;
+        resources["ScrollBarButtonArrowForegroundPressed"] = AccentHoverBrush;
+        resources["ScrollBarButtonArrowForegroundDisabled"] = DisabledForeground;
+        resources["ScrollBarButtonBackgroundPointerOver"] = SurfaceElevated;
+        resources["ScrollBarButtonBackgroundPressed"] = SurfaceBackground;
+        resources["ScrollViewerScrollBarsSeparatorBackground"] = InputBackground;
     }
 
     private static void ApplyStyles(Application app)
     {
+        app.Styles.Add(new Style(x => x.OfType<ScrollViewer>())
+        {
+            Setters =
+            {
+                new Setter(ScrollViewer.AllowAutoHideProperty, false)
+            }
+        });
+
         app.Styles.Add(new Style(x => x.OfType<TextBox>().Class(":focus").Template().Name("PART_BorderElement"))
         {
             Setters =

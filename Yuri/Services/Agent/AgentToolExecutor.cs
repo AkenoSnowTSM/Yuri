@@ -262,6 +262,8 @@ public sealed class AgentPreparedCall
     internal bool DryRun { get; init; }
     internal List<BatchFileOperationPlan>? BatchFileOperations { get; init; }
     internal bool SkipMissing { get; init; }
+    internal FileMutation? Mutation { get; init; }
+    public string? SnapshotId { get; set; }
 }
 
 internal sealed class AgentArchivePlanEntry
@@ -378,6 +380,7 @@ public sealed partial class AgentToolExecutor
     private readonly bool _supportsVision;
     private readonly Func<string?>? _clipboardReader;
     private readonly Action<string>? _clipboardWriter;
+    private readonly IFileSnapshotRecorder? _snapshotRecorder;
     private readonly List<string> _allowedDirectories = new();
     private readonly List<string> _allowedFiles = new();
     private readonly List<string> _includePatterns;
@@ -389,7 +392,8 @@ public sealed partial class AgentToolExecutor
         string? skillsDirectory = null,
         bool supportsVision = true,
         Func<string?>? clipboardReader = null,
-        Action<string>? clipboardWriter = null)
+        Action<string>? clipboardWriter = null,
+        IFileSnapshotRecorder? snapshotRecorder = null)
     {
         _settings = settings;
         _chat = chat;
@@ -397,6 +401,7 @@ public sealed partial class AgentToolExecutor
         _supportsVision = supportsVision;
         _clipboardReader = clipboardReader;
         _clipboardWriter = clipboardWriter;
+        _snapshotRecorder = snapshotRecorder;
 
         foreach (var directory in settings.AllowedDirectories.Concat(chat.ExtraDirectories))
             AddNormalizedPath(_allowedDirectories, directory);
@@ -429,6 +434,9 @@ public sealed partial class AgentToolExecutor
             AgentToolNames.DeleteFile => PrepareDeleteFile(args),
             AgentToolNames.GetFileInfo => PrepareGetFileInfo(args),
             AgentToolNames.CreateDirectory => PrepareCreateDirectory(args),
+            AgentToolNames.DeleteDirectory => PrepareDeleteDirectory(args),
+            AgentToolNames.CopyDirectory => PrepareCopyDirectory(args),
+            AgentToolNames.MoveDirectory => PrepareMoveDirectory(args),
             AgentToolNames.CopyFile => PrepareCopyFile(args),
             AgentToolNames.MoveFile => PrepareMoveFile(args),
             AgentToolNames.BatchCreateDirectories => PrepareBatchFileOperations(args, AgentToolNames.BatchCreateDirectories),
@@ -453,6 +461,7 @@ public sealed partial class AgentToolExecutor
     public string Execute(AgentPreparedCall prepared, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
+        CaptureSnapshot(prepared);
 
         var result = prepared.ToolName switch
         {
@@ -465,6 +474,9 @@ public sealed partial class AgentToolExecutor
             AgentToolNames.DeleteFile => ExecuteDeleteFile(prepared),
             AgentToolNames.GetFileInfo => ExecuteGetFileInfo(prepared),
             AgentToolNames.CreateDirectory => ExecuteCreateDirectory(prepared),
+            AgentToolNames.DeleteDirectory => ExecuteDeleteDirectory(prepared),
+            AgentToolNames.CopyDirectory => ExecuteCopyDirectory(prepared, ct),
+            AgentToolNames.MoveDirectory => ExecuteMoveDirectory(prepared),
             AgentToolNames.CopyFile => ExecuteCopyFile(prepared),
             AgentToolNames.MoveFile => ExecuteMoveFile(prepared),
             AgentToolNames.BatchCreateDirectories => ExecuteBatchFileOperations(prepared, ct),
@@ -486,6 +498,22 @@ public sealed partial class AgentToolExecutor
         };
 
         return Truncate(result, MaxToolResultChars);
+    }
+
+    private void CaptureSnapshot(AgentPreparedCall prepared)
+    {
+        if (_snapshotRecorder is null || prepared.Mutation is null || prepared.DryRun)
+            return;
+
+        try
+        {
+            var snapshot = _snapshotRecorder.Capture(prepared.Mutation);
+            prepared.SnapshotId = snapshot.Id;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
+        {
+            throw new AgentToolException(Loc.F("snapshot.error.capture_failed", ex.Message));
+        }
     }
 
     private AgentPreparedCall PrepareListFiles(JsonElement args)
@@ -841,6 +869,12 @@ public sealed partial class AgentToolExecutor
             Diff = diff.DiffText,
             AddedLines = diff.AddedLines,
             RemovedLines = diff.RemovedLines,
+            Mutation = new FileMutation
+            {
+                ToolName = AgentToolNames.WriteFile,
+                Kind = FileMutationKind.WriteFile,
+                DestinationPath = target
+            },
             RunningText = Loc.F("exec.71", fileName),
             CompletedText = Loc.F("exec.72", fileName),
             PreviewText = diff.DiffText.Length > 0
@@ -898,6 +932,12 @@ public sealed partial class AgentToolExecutor
             AddedLines = diff.AddedLines,
             RemovedLines = diff.RemovedLines,
             ReplaceAll = replaceAll,
+            Mutation = new FileMutation
+            {
+                ToolName = AgentToolNames.EditFile,
+                Kind = FileMutationKind.EditFile,
+                DestinationPath = target
+            },
             RunningText = Loc.F("exec.79", fileName),
             CompletedText = Loc.F("exec.80", fileName),
             PreviewText = diff.DiffText
@@ -937,6 +977,12 @@ public sealed partial class AgentToolExecutor
             Diff = diff.DiffText,
             AddedLines = 0,
             RemovedLines = diff.RemovedLines,
+            Mutation = new FileMutation
+            {
+                ToolName = AgentToolNames.DeleteFile,
+                Kind = FileMutationKind.DeleteFile,
+                SourcePath = target
+            },
             RunningText = Loc.F("exec.82", fileName),
             CompletedText = Loc.F("exec.83", fileName),
             PreviewText = diff.DiffText.Length > 0
@@ -993,9 +1039,193 @@ public sealed partial class AgentToolExecutor
             ToolName = AgentToolNames.CreateDirectory,
             TargetPath = target,
             ResolvedPath = target,
+            IsDirectoryOperation = true,
+            Mutation = new FileMutation
+            {
+                ToolName = AgentToolNames.CreateDirectory,
+                Kind = FileMutationKind.CreateDirectory,
+                DestinationPath = target,
+                IsDirectory = true
+            },
             RunningText = Loc.F("exec.92", name),
             CompletedText = Loc.F("exec.93", name),
             PreviewText = Loc.F("exec.94", display)
+        };
+    }
+
+    private AgentPreparedCall PrepareDeleteDirectory(JsonElement args)
+    {
+        var target = Path.TrimEndingDirectorySeparator(
+            ResolvePath(GetRequiredString(args, "path", "directory", "folder")));
+        EnsureAllowedLocation(target);
+        if (File.Exists(target))
+            throw new AgentToolException(Loc.F("dir.error.not_directory", target));
+        if (!Directory.Exists(target))
+            throw new AgentToolException(Loc.F("dir.delete.not_found", target));
+        EnsureAllowed(target, isFile: false);
+        if (IsAllowedRootDirectory(target))
+            throw new AgentToolException(Loc.T("dir.delete.root_protected"));
+
+        var recursive = GetOptionalBool(args, "recursive", false);
+        if (!recursive && Directory.EnumerateFileSystemEntries(target).Any())
+            throw new AgentToolException(Loc.T("dir.delete.not_empty"));
+
+        var display = GetDisplayPath(target);
+        var name = Path.GetFileName(target);
+        if (string.IsNullOrEmpty(name)) name = display;
+        var modeText = recursive ? Loc.T("dir.delete.recursive") : Loc.T("dir.delete.non_recursive");
+
+        return new AgentPreparedCall
+        {
+            ToolName = AgentToolNames.DeleteDirectory,
+            TargetPath = target,
+            ResolvedPath = target,
+            Recursive = recursive,
+            IsDirectoryOperation = true,
+            Mutation = new FileMutation
+            {
+                ToolName = AgentToolNames.DeleteDirectory,
+                Kind = FileMutationKind.DeleteDirectory,
+                SourcePath = target,
+                IsDirectory = true,
+                Recursive = recursive
+            },
+            RunningText = Loc.F("dir.delete.running", name),
+            CompletedText = Loc.F("dir.delete.completed", name),
+            PreviewText = Loc.F("dir.delete.preview", display, modeText)
+        };
+    }
+
+    private AgentPreparedCall PrepareCopyDirectory(JsonElement args)
+    {
+        var source = Path.TrimEndingDirectorySeparator(
+            ResolvePath(GetRequiredString(args, "source", "from", "source_path")));
+        EnsureAllowedLocation(source);
+        if (File.Exists(source))
+            throw new AgentToolException(Loc.F("dir.error.not_directory", source));
+        if (!Directory.Exists(source))
+            throw new AgentToolException(Loc.F("dir.copy.not_found", source));
+        EnsureAllowed(source, isFile: false);
+
+        var rawDestination = GetRequiredString(args, "destination", "to", "destination_path", "target");
+        var destination = ResolvePath(rawDestination);
+        var destinationIsFolderHint = rawDestination.Trim().EndsWith('\\')
+                                      || rawDestination.Trim().EndsWith('/');
+        var sourceName = Path.GetFileName(source);
+        if (string.IsNullOrEmpty(sourceName)) sourceName = GetDisplayPath(source);
+        if (Directory.Exists(destination) || destinationIsFolderHint)
+        {
+            if (File.Exists(destination))
+                throw new AgentToolException(Loc.F("dir.copy.dest_file", destination));
+            destination = Path.Combine(destination, sourceName);
+        }
+
+        destination = Path.TrimEndingDirectorySeparator(Path.GetFullPath(destination));
+        EnsureAllowedLocation(destination);
+        EnsureAllowed(destination, isFile: false);
+        if (File.Exists(destination))
+            throw new AgentToolException(Loc.F("dir.copy.dest_file", destination));
+        if (source.Equals(destination, StringComparison.OrdinalIgnoreCase))
+            throw new AgentToolException(Loc.T("exec.97"));
+        if (IsUnderDirectory(destination, source))
+            throw new AgentToolException(Loc.T("dir.copy.into_self"));
+        if (IsUnderDirectory(source, destination))
+            throw new AgentToolException(Loc.F("dir.copy.dest_parent", GetDisplayPath(destination)));
+
+        var overwrite = GetOptionalBool(args, "overwrite", false);
+        if (Directory.Exists(destination) && !overwrite)
+            throw new AgentToolException(Loc.F("dir.copy.dest_exists", destination));
+
+        return new AgentPreparedCall
+        {
+            ToolName = AgentToolNames.CopyDirectory,
+            TargetPath = destination,
+            ResolvedPath = source,
+            SecondaryPath = destination,
+            Overwrite = overwrite,
+            IsDirectoryOperation = true,
+            Recursive = true,
+            Mutation = new FileMutation
+            {
+                ToolName = AgentToolNames.CopyDirectory,
+                Kind = FileMutationKind.CopyDirectory,
+                SourcePath = source,
+                DestinationPath = destination,
+                IsDirectory = true,
+                Recursive = true,
+                Overwrite = overwrite
+            },
+            RunningText = Loc.F("dir.copy.running", sourceName),
+            CompletedText = Loc.F("dir.copy.completed", sourceName),
+            PreviewText = Loc.F("dir.copy.preview", GetDisplayPath(source), GetDisplayPath(destination), (overwrite ? Loc.T("exec.391") : Loc.T("exec.392")))
+        };
+    }
+
+    private AgentPreparedCall PrepareMoveDirectory(JsonElement args)
+    {
+        var source = Path.TrimEndingDirectorySeparator(
+            ResolvePath(GetRequiredString(args, "source", "from", "source_path")));
+        EnsureAllowedLocation(source);
+        if (File.Exists(source))
+            throw new AgentToolException(Loc.F("dir.error.not_directory", source));
+        if (!Directory.Exists(source))
+            throw new AgentToolException(Loc.F("dir.move.not_found", source));
+        EnsureAllowed(source, isFile: false);
+        if (IsAllowedRootDirectory(source))
+            throw new AgentToolException(Loc.T("dir.move.root_protected"));
+
+        var rawDestination = GetRequiredString(args, "destination", "to", "destination_path", "target");
+        var destination = ResolvePath(rawDestination);
+        var destinationIsFolderHint = rawDestination.Trim().EndsWith('\\')
+                                      || rawDestination.Trim().EndsWith('/');
+        var sourceName = Path.GetFileName(source);
+        if (string.IsNullOrEmpty(sourceName)) sourceName = GetDisplayPath(source);
+        if (Directory.Exists(destination) || destinationIsFolderHint)
+        {
+            if (File.Exists(destination))
+                throw new AgentToolException(Loc.F("dir.move.dest_file", destination));
+            destination = Path.Combine(destination, sourceName);
+        }
+
+        destination = Path.TrimEndingDirectorySeparator(Path.GetFullPath(destination));
+        EnsureAllowedLocation(destination);
+        EnsureAllowed(destination, isFile: false);
+        if (source.Equals(destination, StringComparison.OrdinalIgnoreCase))
+            throw new AgentToolException(Loc.T("exec.97"));
+        if (IsUnderDirectory(destination, source))
+            throw new AgentToolException(Loc.T("dir.move.into_self"));
+        if (File.Exists(destination))
+            throw new AgentToolException(Loc.F("dir.move.dest_file", destination));
+
+        var overwrite = GetOptionalBool(args, "overwrite", false);
+        if (Directory.Exists(destination))
+        {
+            if (!overwrite)
+                throw new AgentToolException(Loc.F("dir.move.dest_exists", destination));
+            if (Directory.EnumerateFileSystemEntries(destination).Any())
+                throw new AgentToolException(Loc.F("dir.move.dest_not_empty", destination));
+        }
+
+        return new AgentPreparedCall
+        {
+            ToolName = AgentToolNames.MoveDirectory,
+            TargetPath = destination,
+            ResolvedPath = source,
+            SecondaryPath = destination,
+            Overwrite = overwrite,
+            IsDirectoryOperation = true,
+            Mutation = new FileMutation
+            {
+                ToolName = AgentToolNames.MoveDirectory,
+                Kind = FileMutationKind.MoveDirectory,
+                SourcePath = source,
+                DestinationPath = destination,
+                IsDirectory = true,
+                Overwrite = overwrite
+            },
+            RunningText = Loc.F("dir.move.running", sourceName),
+            CompletedText = Loc.F("dir.move.completed", sourceName),
+            PreviewText = Loc.F("dir.move.preview", GetDisplayPath(source), GetDisplayPath(destination))
         };
     }
 
@@ -1031,6 +1261,14 @@ public sealed partial class AgentToolExecutor
             ResolvedPath = source,
             SecondaryPath = destination,
             Overwrite = overwrite,
+            Mutation = new FileMutation
+            {
+                ToolName = AgentToolNames.CopyFile,
+                Kind = FileMutationKind.CopyFile,
+                SourcePath = source,
+                DestinationPath = destination,
+                Overwrite = overwrite
+            },
             RunningText = Loc.F("exec.99", sourceName),
             CompletedText = Loc.F("exec.100", sourceName),
             PreviewText = Loc.F("exec.101", GetDisplayPath(source), GetDisplayPath(destination)) +
@@ -1081,6 +1319,15 @@ public sealed partial class AgentToolExecutor
             SecondaryPath = destination,
             Overwrite = overwrite,
             IsDirectoryOperation = isDirectory,
+            Mutation = new FileMutation
+            {
+                ToolName = AgentToolNames.MoveFile,
+                Kind = isDirectory ? FileMutationKind.MoveDirectory : FileMutationKind.MoveFile,
+                SourcePath = source,
+                DestinationPath = destination,
+                IsDirectory = isDirectory,
+                Overwrite = overwrite
+            },
             RunningText = $"{(isDirectory ? "Перемещает папку" : "Перемещает файл")} {sourceName}...",
             CompletedText = $"{(isDirectory ? "Перемещена папка" : "Перемещён файл")} {sourceName}",
             PreviewText = Loc.F("exec.101", GetDisplayPath(source), GetDisplayPath(destination)) +
@@ -1161,9 +1408,57 @@ public sealed partial class AgentToolExecutor
             ConflictMode = conflictMode,
             DryRun = dryRun,
             SkipMissing = skipMissing,
+            Mutation = BuildBatchMutation(toolName, plans, dryRun),
             RunningText = GetBatchFileRunningText(toolName, plans.Count, dryRun),
             CompletedText = GetBatchFileCompletedText(toolName, plans.Count, dryRun),
             PreviewText = preview.ToString().TrimEnd()
+        };
+    }
+
+    private static FileMutation? BuildBatchMutation(
+        string toolName,
+        IReadOnlyList<BatchFileOperationPlan> plans,
+        bool dryRun)
+    {
+        if (dryRun) return null;
+
+        var affected = new List<string>();
+        foreach (var plan in plans)
+        {
+            if (plan.Error is not null) continue;
+            switch (toolName)
+            {
+                case AgentToolNames.BatchMoveFiles:
+                    if (!string.IsNullOrEmpty(plan.SourcePath)) affected.Add(plan.SourcePath);
+                    if (!string.IsNullOrEmpty(plan.DestinationPath)) affected.Add(plan.DestinationPath);
+                    break;
+                case AgentToolNames.BatchCopyFiles:
+                    if (!string.IsNullOrEmpty(plan.DestinationPath)) affected.Add(plan.DestinationPath);
+                    break;
+                case AgentToolNames.BatchDeleteFiles:
+                case AgentToolNames.BatchCreateDirectories:
+                    if (!string.IsNullOrEmpty(plan.SourcePath)) affected.Add(plan.SourcePath);
+                    break;
+            }
+        }
+
+        if (affected.Count == 0) return null;
+
+        var kind = toolName switch
+        {
+            AgentToolNames.BatchMoveFiles => FileMutationKind.BatchMoveFiles,
+            AgentToolNames.BatchCopyFiles => FileMutationKind.BatchCopyFiles,
+            AgentToolNames.BatchDeleteFiles => FileMutationKind.BatchDeleteFiles,
+            AgentToolNames.BatchCreateDirectories => FileMutationKind.BatchCreateDirectories,
+            _ => FileMutationKind.BatchDeleteFiles
+        };
+
+        return new FileMutation
+        {
+            ToolName = toolName,
+            Kind = kind,
+            AffectedPaths = affected,
+            IsDirectory = plans.Any(plan => plan.IsDirectory)
         };
     }
 
@@ -1556,6 +1851,18 @@ public sealed partial class AgentToolExecutor
             ArchiveEntryCount = fileCount,
             ArchiveDirectoryCount = directoryCount,
             ArchiveTotalBytes = totalBytes,
+            Mutation = new FileMutation
+            {
+                ToolName = AgentToolNames.ExtractArchive,
+                Kind = FileMutationKind.ExtractArchive,
+                DestinationPath = destinationRoot,
+                IsDirectory = true,
+                Recursive = true,
+                Overwrite = overwrite,
+                AffectedPaths = Directory.Exists(destinationRoot)
+                    ? entries.Select(entry => entry.FullPath).ToList()
+                    : new[] { destinationRoot }
+            },
             RunningText = Loc.F("exec.171", archiveName),
             CompletedText = Loc.F("exec.172", archiveName),
             PreviewText = preview.ToString().TrimEnd()
@@ -1684,6 +1991,16 @@ public sealed partial class AgentToolExecutor
             StripSingleRoot = stripSingleRoot,
             ConflictMode = conflictMode,
             DryRun = dryRun,
+            Mutation = dryRun
+                ? null
+                : new FileMutation
+                {
+                    ToolName = AgentToolNames.BatchExtractArchive,
+                    Kind = FileMutationKind.BatchExtractArchive,
+                    DestinationPath = destinationRoot,
+                    IsDirectory = true,
+                    Recursive = true
+                },
             RunningText = dryRun
                 ? Loc.F("exec.187", archives.Count)
                 : Loc.F("exec.188", archives.Count),
@@ -1796,6 +2113,13 @@ public sealed partial class AgentToolExecutor
             ArchiveEntryCount = fileCount,
             ArchiveDirectoryCount = directoryCount,
             ArchiveTotalBytes = totalBytes,
+            Mutation = new FileMutation
+            {
+                ToolName = AgentToolNames.CreateArchive,
+                Kind = FileMutationKind.CreateArchive,
+                DestinationPath = archivePath,
+                Overwrite = overwrite
+            },
             RunningText = Loc.F("exec.198", archiveName),
             CompletedText = Loc.F("exec.199", archiveName),
             PreviewText = preview.ToString().TrimEnd()
@@ -2979,6 +3303,149 @@ public sealed partial class AgentToolExecutor
         }
 
         return Loc.F("exec.257", GetDisplayPath(target));
+    }
+
+    private string ExecuteDeleteDirectory(AgentPreparedCall prepared)
+    {
+        var target = prepared.ResolvedPath!;
+        try
+        {
+            if (!Directory.Exists(target))
+                throw new AgentToolException(Loc.F("dir.delete.not_found", target));
+            if (IsAllowedRootDirectory(target))
+                throw new AgentToolException(Loc.T("dir.delete.root_protected"));
+            var recursive = prepared.Recursive;
+            if (!recursive && Directory.EnumerateFileSystemEntries(target).Any())
+                throw new AgentToolException(Loc.T("dir.delete.not_empty"));
+
+            Directory.Delete(target, recursive);
+            var modeText = recursive ? Loc.T("dir.delete.recursive") : Loc.T("dir.delete.non_recursive");
+            return Loc.F("dir.delete.result", GetDisplayPath(target), modeText);
+        }
+        catch (AgentToolException)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new AgentToolException(Loc.F("dir.delete.failed", ex.Message));
+        }
+    }
+
+    private string ExecuteCopyDirectory(AgentPreparedCall prepared, CancellationToken ct)
+    {
+        var source = prepared.ResolvedPath!;
+        var destination = prepared.SecondaryPath!;
+        try
+        {
+            if (!Directory.Exists(source))
+                throw new AgentToolException(Loc.F("dir.copy.not_found", source));
+            if (source.Equals(destination, StringComparison.OrdinalIgnoreCase))
+                throw new AgentToolException(Loc.T("exec.97"));
+            if (IsUnderDirectory(destination, source))
+                throw new AgentToolException(Loc.T("dir.copy.into_self"));
+            if (IsUnderDirectory(source, destination))
+                throw new AgentToolException(Loc.F("dir.copy.dest_parent", GetDisplayPath(destination)));
+            if (File.Exists(destination))
+                throw new AgentToolException(Loc.F("dir.copy.dest_file", destination));
+            if (Directory.Exists(destination) && !prepared.Overwrite)
+                throw new AgentToolException(Loc.F("dir.copy.dest_exists", destination));
+
+            var exclusionRoot = FindContainingRoot(source) ?? source;
+            var stats = new DirectoryCopyStats();
+            CopyDirectoryRecursive(source, destination, prepared.Overwrite, exclusionRoot, stats, ct);
+            return Loc.F("dir.copy.result", GetDisplayPath(source), GetDisplayPath(destination)) +
+                   Loc.F("dir.copy.counts", stats.Files, stats.Directories);
+        }
+        catch (AgentToolException)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new AgentToolException(Loc.F("dir.copy.failed", ex.Message));
+        }
+    }
+
+    private string ExecuteMoveDirectory(AgentPreparedCall prepared)
+    {
+        var source = prepared.ResolvedPath!;
+        var destination = prepared.SecondaryPath!;
+        try
+        {
+            if (!Directory.Exists(source))
+                throw new AgentToolException(Loc.F("dir.move.not_found", source));
+            if (IsAllowedRootDirectory(source))
+                throw new AgentToolException(Loc.T("dir.move.root_protected"));
+            if (source.Equals(destination, StringComparison.OrdinalIgnoreCase))
+                throw new AgentToolException(Loc.T("exec.97"));
+            if (IsUnderDirectory(destination, source))
+                throw new AgentToolException(Loc.T("dir.move.into_self"));
+            if (File.Exists(destination))
+                throw new AgentToolException(Loc.F("dir.move.dest_file", destination));
+            if (Directory.Exists(destination))
+            {
+                if (!prepared.Overwrite)
+                    throw new AgentToolException(Loc.F("dir.move.dest_exists", destination));
+                if (Directory.EnumerateFileSystemEntries(destination).Any())
+                    throw new AgentToolException(Loc.F("dir.move.dest_not_empty", destination));
+                Directory.Delete(destination, recursive: false);
+            }
+
+            EnsureParentDirectory(destination);
+            Directory.Move(source, destination);
+            return Loc.F("dir.move.result", GetDisplayPath(source), GetDisplayPath(destination));
+        }
+        catch (AgentToolException)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new AgentToolException(Loc.F("dir.move.failed", ex.Message));
+        }
+    }
+
+    private sealed class DirectoryCopyStats
+    {
+        public int Files { get; set; }
+        public int Directories { get; set; }
+    }
+
+    private void CopyDirectoryRecursive(
+        string source,
+        string destination,
+        bool overwrite,
+        string exclusionRoot,
+        DirectoryCopyStats stats,
+        CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        Directory.CreateDirectory(destination);
+        stats.Directories++;
+
+        foreach (var entry in Directory.EnumerateFileSystemEntries(source))
+        {
+            ct.ThrowIfCancellationRequested();
+            if (IsExcluded(entry, exclusionRoot)) continue;
+
+            var target = Path.Combine(destination, Path.GetFileName(entry));
+            if (Directory.Exists(entry))
+            {
+                CopyDirectoryRecursive(entry, target, overwrite, exclusionRoot, stats, ct);
+            }
+            else if (File.Exists(entry))
+            {
+                if (File.Exists(target) && !overwrite)
+                    throw new AgentToolException(Loc.F("exec.258", target));
+                CopyFileWithCancellation(entry, target, overwrite, ct);
+                stats.Files++;
+            }
+        }
     }
 
     private string ExecuteCopyFile(AgentPreparedCall prepared)

@@ -5,6 +5,7 @@ using System.Text.Json;
 using Yuri.Localization;
 using Yuri.Models;
 using Yuri.Models.Settings;
+using Yuri.Services.Agent;
 
 namespace Yuri.Storage;
 
@@ -147,6 +148,30 @@ public sealed class SettingsStore
             }
         }
 
+        if (policyVersion < 5)
+        {
+            var directoryPairs = new[]
+            {
+                (Single: AgentToolNames.DeleteFile, Directory: AgentToolNames.DeleteDirectory),
+                (Single: AgentToolNames.CopyFile, Directory: AgentToolNames.CopyDirectory),
+                (Single: AgentToolNames.MoveFile, Directory: AgentToolNames.MoveDirectory)
+            };
+            foreach (var (single, directory) in directoryPairs)
+            {
+                if (settings.Agent.ManualAutoApproveTools.Contains(single, StringComparer.OrdinalIgnoreCase)
+                    && !settings.Agent.ManualAutoApproveTools.Contains(directory, StringComparer.OrdinalIgnoreCase))
+                {
+                    settings.Agent.ManualAutoApproveTools.Add(directory);
+                }
+
+                if (settings.Agent.AutopilotConfirmTools.Contains(single, StringComparer.OrdinalIgnoreCase)
+                    && !settings.Agent.AutopilotConfirmTools.Contains(directory, StringComparer.OrdinalIgnoreCase))
+                {
+                    settings.Agent.AutopilotConfirmTools.Add(directory);
+                }
+            }
+        }
+
         if (policyVersion < AgentSettings.CurrentPolicyVersion)
             settings.Agent.PolicyVersion = AgentSettings.CurrentPolicyVersion;
 
@@ -173,6 +198,7 @@ public sealed class SettingsStore
             ".env"
         };
         settings.Agent.DefaultSkillIds ??= new();
+        settings.Agent.EnabledToolIds = AgentToolAvailability.Normalize(settings.Agent.EnabledToolIds);
 
         settings.Agent.AllowedDirectories = settings.Agent.AllowedDirectories
             .Where(path => !string.IsNullOrWhiteSpace(path))

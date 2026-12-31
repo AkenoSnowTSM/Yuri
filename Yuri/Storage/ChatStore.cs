@@ -123,6 +123,7 @@ public sealed class ChatStore : IDisposable
             ExtraFiles = chat.ExtraFiles.ToList(),
             ExtraExcludePatterns = chat.ExtraExcludePatterns.ToList(),
             EnabledSkillIds = chat.EnabledSkillIds?.ToList(),
+            EnabledToolIds = chat.EnabledToolIds?.ToList(),
             Messages = new List<MessageFileDto>()
         };
 
@@ -327,7 +328,8 @@ public sealed class ChatStore : IDisposable
             ExtraDirectories = sourceChat.ExtraDirectories.ToList(),
             ExtraFiles = sourceChat.ExtraFiles.ToList(),
             ExtraExcludePatterns = sourceChat.ExtraExcludePatterns.ToList(),
-            EnabledSkillIds = sourceChat.EnabledSkillIds?.ToList()
+            EnabledSkillIds = sourceChat.EnabledSkillIds?.ToList(),
+            EnabledToolIds = sourceChat.EnabledToolIds?.ToList()
         };
 
         for (var i = 0; i < count; i++)
@@ -413,7 +415,8 @@ public sealed class ChatStore : IDisposable
                 ExtraExcludePatterns = (dto.ExtraExcludePatterns ?? new List<string>())
                     .Where(pattern => !string.IsNullOrWhiteSpace(pattern))
                     .ToList(),
-                EnabledSkillIds = dto.EnabledSkillIds?.ToList()
+                EnabledSkillIds = dto.EnabledSkillIds?.ToList(),
+                EnabledToolIds = dto.EnabledToolIds?.ToList()
             };
 
             var baseDirectory = Path.GetDirectoryName(candidate.FilePath) ?? _chatsDirectory;
@@ -786,6 +789,7 @@ internal sealed class ChatFileDto
     public List<string>? ExtraFiles { get; set; } = new();
     public List<string>? ExtraExcludePatterns { get; set; } = new();
     public List<string>? EnabledSkillIds { get; set; }
+    public List<string>? EnabledToolIds { get; set; }
     public List<MessageFileDto>? Messages { get; set; } = new();
 }
 

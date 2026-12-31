@@ -136,6 +136,47 @@ public static class AgentToolCatalog
             }
             """),
         new(
+            AgentToolNames.DeleteDirectory,
+            "Удаляет папку в разрешённой директории. Для непустой папки требуется recursive=true. Корневую разрешённую папку удалить нельзя.",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "path": { "type": "string", "description": "Путь к удаляемой папке." },
+                "recursive": { "type": "boolean", "description": "Удалить папку вместе со всем содержимым (по умолчанию false)." }
+              },
+              "required": ["path"]
+            }
+            """),
+        new(
+            AgentToolNames.CopyDirectory,
+            "Рекурсивно копирует папку в разрешённую директорию. Если папка назначения существует, требуется overwrite=true для объединения содержимого. Копирование папки внутрь самой себя запрещено.",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "source": { "type": "string", "description": "Путь к исходной папке." },
+                "destination": { "type": "string", "description": "Путь к новой папке. Если указана существующая папка или путь оканчивается на /, исходная папка копируется внутрь неё с исходным именем." },
+                "overwrite": { "type": "boolean", "description": "Объединить с существующей папкой назначения и перезаписать совпадающие файлы." }
+              },
+              "required": ["source", "destination"]
+            }
+            """),
+        new(
+            AgentToolNames.MoveDirectory,
+            "Перемещает или переименовывает папку в разрешённой директории. Корневую разрешённую папку переместить нельзя, перемещение папки внутрь самой себя запрещено.",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "source": { "type": "string", "description": "Путь к исходной папке." },
+                "destination": { "type": "string", "description": "Новый путь папки. Если указана существующая папка или путь оканчивается на /, папка перемещается внутрь неё с исходным именем." },
+                "overwrite": { "type": "boolean", "description": "Перезаписать существующую пустую папку назначения (необязательно)." }
+              },
+              "required": ["source", "destination"]
+            }
+            """),
+        new(
             AgentToolNames.CopyFile,
             "Копирует файл в разрешённую директорию. Для серии копирований используй batch_copy_files.",
             """
@@ -421,6 +462,64 @@ public static class AgentToolCatalog
 
     public static IReadOnlyList<ChatToolDefinition> Definitions { get; } = BuildDefinitions();
 
+    public sealed record AgentToolCategory(string Id, string TitleKey, IReadOnlyList<string> ToolIds);
+
+    public static IReadOnlyList<AgentToolCategory> Categories { get; } = new List<AgentToolCategory>
+    {
+        new("read", "tool.category.read", new[]
+        {
+            AgentToolNames.ListFiles,
+            AgentToolNames.ReadFile,
+            AgentToolNames.SearchText,
+            AgentToolNames.FindFiles,
+            AgentToolNames.GetFileInfo,
+            AgentToolNames.ReadImage
+        }),
+        new("write", "tool.category.write", new[]
+        {
+            AgentToolNames.WriteFile,
+            AgentToolNames.EditFile,
+            AgentToolNames.DeleteFile,
+            AgentToolNames.CopyFile,
+            AgentToolNames.MoveFile,
+            AgentToolNames.BatchCopyFiles,
+            AgentToolNames.BatchMoveFiles,
+            AgentToolNames.BatchDeleteFiles
+        }),
+        new("directories", "tool.category.directories", new[]
+        {
+            AgentToolNames.CreateDirectory,
+            AgentToolNames.DeleteDirectory,
+            AgentToolNames.CopyDirectory,
+            AgentToolNames.MoveDirectory,
+            AgentToolNames.BatchCreateDirectories
+        }),
+        new("archives", "tool.category.archives", new[]
+        {
+            AgentToolNames.ListArchive,
+            AgentToolNames.ExtractArchive,
+            AgentToolNames.BatchExtractArchive,
+            AgentToolNames.CreateArchive
+        }),
+        new("terminal", "tool.category.terminal", new[] { AgentToolNames.RunCommand }),
+        new("web", "tool.category.web", new[] { AgentToolNames.FetchUrl, AgentToolNames.WebSearch }),
+        new("clipboard", "tool.category.clipboard", new[] { AgentToolNames.ReadClipboard, AgentToolNames.WriteClipboard }),
+        new("skills", "tool.category.skills", new[] { AgentToolNames.ReadSkill })
+    };
+
+    public static IReadOnlyList<string> GetFileOnlyToolIds()
+    {
+        var excluded = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            AgentToolNames.RunCommand,
+            AgentToolNames.FetchUrl,
+            AgentToolNames.WebSearch,
+            AgentToolNames.ReadClipboard,
+            AgentToolNames.WriteClipboard
+        };
+        return AgentToolNames.All.Where(id => !excluded.Contains(id)).ToList();
+    }
+
     private static IReadOnlyList<ChatToolDefinition> BuildDefinitions()
     {
         var result = new List<ChatToolDefinition>(BaseDefinitions.Count);
@@ -463,13 +562,21 @@ public static class AgentToolCatalog
         }
     }
 
-    public static IReadOnlyList<ChatToolDefinition> GetDefinitionsForAgent()
+    public static IReadOnlyList<ChatToolDefinition> GetDefinitionsForAgent(IEnumerable<string>? enabledToolIds = null)
     {
-        return Definitions;
+        if (enabledToolIds is null) return Definitions;
+
+        var enabled = new HashSet<string>(enabledToolIds, StringComparer.OrdinalIgnoreCase);
+        return Definitions.Where(definition => enabled.Contains(definition.Name)).ToList();
     }
 
-    public static string BuildSystemPromptSuffix(IReadOnlyList<SkillInfo> skills)
+    public static string BuildSystemPromptSuffix(IReadOnlyList<SkillInfo> skills, IEnumerable<string>? enabledToolIds = null)
     {
+        var enabled = enabledToolIds is null
+            ? null
+            : new HashSet<string>(enabledToolIds, StringComparer.OrdinalIgnoreCase);
+        bool Has(params string[] names) => enabled is null || names.Any(enabled.Contains);
+
         var builder = new StringBuilder();
         builder.AppendLine("## Режим агента");
         builder.AppendLine("Ты работаешь в агентском режиме и можешь использовать инструменты для работы с файлами.");
@@ -478,13 +585,28 @@ public static class AgentToolCatalog
         builder.AppendLine("- Если инструмент вернул ошибку или пользователь отклонил действие, учти это и продолжи решение.");
         builder.AppendLine("- Не выдумывай содержимое файлов: проверяй его через read_file и search_text.");
         builder.AppendLine("- В каждый вызов инструмента добавляй необязательное строковое поле description — краткое описание действия в 2–5 словах на языке пользователя (например, «Проверка сетевых интерфейсов»); оно показывается в заголовке карточки шага.");
-        builder.AppendLine("- Для изображений используй read_image, для архивов — list_archive, extract_archive и create_archive (.zip и .7z поддерживаются для чтения и распаковки; create_archive создаёт .zip).");
-        builder.AppendLine("- Для серии архивов (.zip и .7z) используй batch_extract_archive (один вызов на много архивов), а не вызывай extract_archive по одному.");
-        builder.AppendLine("  В batch_extract_archive: flatten=true извлекает файлы плоско в destination; strip_single_root=true (по умолчанию при flatten=false) срезает единственную корневую папку архива; conflict задаёт поведение при совпадении имён (skip/overwrite/rename/error); dry_run=true только анализирует и показывает план.");
-        builder.AppendLine("- Для серии однотипных файловых операций используй batch_move_files, batch_copy_files, batch_delete_files и batch_create_directories (один вызов на много операций), а не вызывай move_file/copy_file/delete_file/create_directory по одному.");
-        builder.AppendLine("  В них operations — массив операций; conflict задаёт поведение при совпадении имён (error/skip/overwrite/rename, по умолчанию error); dry_run=true только проверяет и показывает план; в batch_delete_files skip_missing=true пропускает отсутствующие файлы. Для move/copy в destination можно указать существующую папку или путь с / на конце — файл будет помещён внутрь неё с исходным именем. Максимум 500 операций за вызов.");
-        builder.AppendLine("- Для поиска файлов используй find_files, для точного поиска по коду — search_text (с use_regex при необходимости).");
-        builder.AppendLine("- Для документации используй web_search и fetch_url, для команд — run_command, для обмена текстом — read_clipboard и write_clipboard.");
+        if (Has(AgentToolNames.ReadImage, AgentToolNames.ListArchive, AgentToolNames.ExtractArchive, AgentToolNames.CreateArchive))
+            builder.AppendLine("- Для изображений используй read_image, для архивов — list_archive, extract_archive и create_archive (.zip и .7z поддерживаются для чтения и распаковки; create_archive создаёт .zip).");
+        if (Has(AgentToolNames.BatchExtractArchive))
+        {
+            builder.AppendLine("- Для серии архивов (.zip и .7z) используй batch_extract_archive (один вызов на много архивов), а не вызывай extract_archive по одному.");
+            builder.AppendLine("  В batch_extract_archive: flatten=true извлекает файлы плоско в destination; strip_single_root=true (по умолчанию при flatten=false) срезает единственную корневую папку архива; conflict задаёт поведение при совпадении имён (skip/overwrite/rename/error); dry_run=true только анализирует и показывает план.");
+        }
+        if (Has(AgentToolNames.BatchMoveFiles, AgentToolNames.BatchCopyFiles, AgentToolNames.BatchDeleteFiles, AgentToolNames.BatchCreateDirectories))
+        {
+            builder.AppendLine("- Для серии однотипных файловых операций используй batch_move_files, batch_copy_files, batch_delete_files и batch_create_directories (один вызов на много операций), а не вызывай move_file/copy_file/delete_file/create_directory по одному.");
+            builder.AppendLine("  В них operations — массив операций; conflict задаёт поведение при совпадении имён (error/skip/overwrite/rename, по умолчанию error); dry_run=true только проверяет и показывает план; в batch_delete_files skip_missing=true пропускает отсутствующие файлы. Для move/copy в destination можно указать существующую папку или путь с / на конце — файл будет помещён внутрь неё с исходным именем. Максимум 500 операций за вызов.");
+        }
+        if (Has(AgentToolNames.DeleteDirectory, AgentToolNames.CopyDirectory, AgentToolNames.MoveDirectory))
+        {
+            builder.AppendLine("- Для папок используй delete_directory (recursive=true для непустой папки; корневую разрешённую папку удалить нельзя), copy_directory и move_directory. Корневую разрешённую папку нельзя удалить или переместить.");
+        }
+        if (Has(AgentToolNames.FindFiles, AgentToolNames.SearchText))
+            builder.AppendLine("- Для поиска файлов используй find_files, для точного поиска по коду — search_text (с use_regex при необходимости).");
+        if (Has(AgentToolNames.WebSearch, AgentToolNames.FetchUrl, AgentToolNames.RunCommand, AgentToolNames.ReadClipboard, AgentToolNames.WriteClipboard))
+            builder.AppendLine("- Для документации используй web_search и fetch_url, для команд — run_command, для обмена текстом — read_clipboard и write_clipboard.");
+        if (enabled is not null)
+            builder.AppendLine("- В этом чате доступны только инструменты из переданного списка; не вызывай отключённые инструменты.");
         builder.AppendLine();
         builder.AppendLine("## Доступные навыки");
         builder.AppendLine("Полную инструкцию навыка можно загрузить инструментом read_skill по его id.");
@@ -539,6 +661,9 @@ public static class AgentPolicy
             AgentToolNames.DeleteFile => Loc.T("tool.title.delete_file"),
             AgentToolNames.GetFileInfo => Loc.T("tool.title.get_file_info"),
             AgentToolNames.CreateDirectory => Loc.T("tool.title.create_directory"),
+            AgentToolNames.DeleteDirectory => Loc.T("tool.title.delete_directory"),
+            AgentToolNames.CopyDirectory => Loc.T("tool.title.copy_directory"),
+            AgentToolNames.MoveDirectory => Loc.T("tool.title.move_directory"),
             AgentToolNames.CopyFile => Loc.T("tool.title.copy_file"),
             AgentToolNames.MoveFile => Loc.T("tool.title.move_file"),
             AgentToolNames.BatchCreateDirectories => Loc.T("tool.title.batch_create_directories"),

@@ -19,4 +19,5 @@ public class ChatSession
     public List<string> ExtraFiles { get; set; } = new();
     public List<string> ExtraExcludePatterns { get; set; } = new();
     public List<string>? EnabledSkillIds { get; set; }
+    public List<string>? EnabledToolIds { get; set; }
 }
