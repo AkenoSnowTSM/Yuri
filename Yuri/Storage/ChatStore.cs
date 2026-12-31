@@ -85,7 +85,8 @@ public sealed class ChatStore : IDisposable
         }
 
         var ordered = selected.Values
-            .OrderByDescending(loaded => loaded.Chat.CreatedAt)
+            .OrderByDescending(loaded => loaded.Chat.UpdatedAt)
+            .ThenByDescending(loaded => loaded.Chat.CreatedAt)
             .ThenBy(loaded => loaded.Chat.Title, StringComparer.CurrentCultureIgnoreCase)
             .ToList();
 
@@ -115,6 +116,7 @@ public sealed class ChatStore : IDisposable
             Title = chat.Title,
             IsPinned = chat.IsPinned,
             CreatedAt = chat.CreatedAt,
+            UpdatedAt = chat.UpdatedAt == default ? chat.CreatedAt : chat.UpdatedAt,
             Mode = chat.Mode,
             ConfirmationMode = chat.ConfirmationMode,
             ExtraDirectories = chat.ExtraDirectories.ToList(),
@@ -233,6 +235,7 @@ public sealed class ChatStore : IDisposable
         ThrowIfDisposed();
 
         EnsureMessageId(message);
+        chat.UpdatedAt = DateTime.Now;
         _messagesById[message.Id] = new MessageEntry(chat.Id, message);
         SaveChat(chat);
     }
@@ -252,7 +255,10 @@ public sealed class ChatStore : IDisposable
         }
 
         if (_chatsById.TryGetValue(entry.ChatId, out var owningChat))
+        {
+            owningChat.UpdatedAt = DateTime.Now;
             SaveChat(owningChat);
+        }
     }
 
     public void DeleteMessage(Message message)
@@ -295,7 +301,10 @@ public sealed class ChatStore : IDisposable
         foreach (var chatId in affectedChats)
         {
             if (_chatsById.TryGetValue(chatId, out var chat))
+            {
+                chat.UpdatedAt = DateTime.Now;
                 SaveChat(chat);
+            }
         }
 
         DeleteUnreferencedFiles(attachmentPaths);
@@ -312,6 +321,7 @@ public sealed class ChatStore : IDisposable
             Title = title,
             IsPinned = false,
             CreatedAt = DateTime.Now,
+            UpdatedAt = DateTime.Now,
             Mode = sourceChat.Mode,
             ConfirmationMode = sourceChat.ConfirmationMode,
             ExtraDirectories = sourceChat.ExtraDirectories.ToList(),
@@ -389,6 +399,9 @@ public sealed class ChatStore : IDisposable
                 CreatedAt = dto.CreatedAt == default
                     ? candidate.LastWriteTimeUtc.ToLocalTime()
                     : dto.CreatedAt,
+                UpdatedAt = dto.UpdatedAt != default
+                    ? dto.UpdatedAt
+                    : (dto.CreatedAt != default ? dto.CreatedAt : candidate.LastWriteTimeUtc.ToLocalTime()),
                 Mode = dto.Mode,
                 ConfirmationMode = dto.ConfirmationMode,
                 ExtraDirectories = (dto.ExtraDirectories ?? new List<string>())
@@ -766,6 +779,7 @@ internal sealed class ChatFileDto
     public string Title { get; set; } = Loc.T("chat.default_title");
     public bool IsPinned { get; set; }
     public DateTime CreatedAt { get; set; }
+    public DateTime UpdatedAt { get; set; }
     public AgentMode Mode { get; set; } = AgentMode.Chat;
     public AgentConfirmationMode ConfirmationMode { get; set; } = AgentConfirmationMode.Manual;
     public List<string>? ExtraDirectories { get; set; } = new();

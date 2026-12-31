@@ -11,6 +11,7 @@ public class ChatSession
     public List<Message> Messages { get; } = new();
     public bool IsPinned { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.Now;
+    public DateTime UpdatedAt { get; set; } = DateTime.Now;
 
     public AgentMode Mode { get; set; } = AgentMode.Chat;
     public AgentConfirmationMode ConfirmationMode { get; set; } = AgentConfirmationMode.Manual;

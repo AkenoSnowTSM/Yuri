@@ -1621,6 +1621,7 @@ public partial class MainWindow : Window
 
         var userMessage = AddMessage(chat, MessageRole.User, text, attachments, references);
         _store.AddMessage(chat, userMessage);
+        RefreshHistoryPanel();
         var userView = AppendBubble(userMessage);
         RefreshContextUsage();
 
@@ -1709,6 +1710,7 @@ public partial class MainWindow : Window
                 SetStreaming(false);
             }
             RefreshContextUsage();
+            RefreshHistoryPanel();
         }
     }
 
@@ -2392,6 +2394,7 @@ public partial class MainWindow : Window
         chat.Title = title.Length <= MaxChatTitleLength
             ? title
             : $"{title[..MaxChatTitleLength]}…";
+        chat.UpdatedAt = DateTime.Now;
 
         _store.SaveChat(chat);
         RefreshHistoryPanel();
@@ -3014,6 +3017,7 @@ public partial class MainWindow : Window
         }
 
         RefreshContextUsage();
+        RefreshHistoryPanel();
 
         await RunAssistantGenerationAsync(
             chat,
@@ -3044,6 +3048,7 @@ public partial class MainWindow : Window
         chat.Messages.RemoveAt(index);
         _store.DeleteMessage(message);
         RefreshContextUsage();
+        RefreshHistoryPanel();
     }
 
     private void CreateBranchFromMessage(Message message)

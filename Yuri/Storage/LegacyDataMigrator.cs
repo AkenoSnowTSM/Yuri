@@ -135,7 +135,8 @@ internal static class LegacyDataMigrator
                 Id = id,
                 Title = string.IsNullOrWhiteSpace(GetString(row, 1)) ? Loc.T("chat.default_title") : GetString(row, 1),
                 IsPinned = GetLong(row, 2) != 0,
-                CreatedAt = createdAt
+                CreatedAt = createdAt,
+                UpdatedAt = createdAt
             };
 
             chatsById[id] = chat;
