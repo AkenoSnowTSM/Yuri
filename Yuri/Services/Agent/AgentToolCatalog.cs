@@ -97,7 +97,7 @@ public static class AgentToolCatalog
             """),
         new(
             AgentToolNames.DeleteFile,
-            "Удаляет файл в разрешённой директории.",
+            "Удаляет файл в разрешённой директории. Для серии однотипных удалений используй batch_delete_files.",
             """
             {
               "type": "object",
@@ -121,7 +121,7 @@ public static class AgentToolCatalog
             """),
         new(
             AgentToolNames.CreateDirectory,
-            "Создаёт новую папку в разрешённой директории (включая недостающие родительские папки).",
+            "Создаёт новую папку в разрешённой директории (включая недостающие родительские папки). Для серии папок используй batch_create_directories.",
             """
             {
               "type": "object",
@@ -133,7 +133,7 @@ public static class AgentToolCatalog
             """),
         new(
             AgentToolNames.CopyFile,
-            "Копирует файл в разрешённую директорию.",
+            "Копирует файл в разрешённую директорию. Для серии копирований используй batch_copy_files.",
             """
             {
               "type": "object",
@@ -147,7 +147,7 @@ public static class AgentToolCatalog
             """),
         new(
             AgentToolNames.MoveFile,
-            "Перемещает или переименовывает файл либо папку в разрешённой директории.",
+            "Перемещает или переименовывает файл либо папку в разрешённой директории. Для серии перемещений используй batch_move_files.",
             """
             {
               "type": "object",
@@ -160,29 +160,152 @@ public static class AgentToolCatalog
             }
             """),
         new(
-            AgentToolNames.ListArchive,
-            "Показывает список файлов и их размеры внутри .zip архива без распаковки.",
+            AgentToolNames.BatchCreateDirectories,
+            "Пакетно создаёт несколько папок одним вызовом (один шаг и одна карточка подтверждения). Для серии однотипных операций используй этот инструмент вместо многократных вызовов create_directory. Максимум 500 операций. Поддерживает conflict (error/skip/overwrite/rename) и dry_run.",
             """
             {
               "type": "object",
               "properties": {
-                "path": { "type": "string", "description": "Путь к .zip архиву." }
+                "operations": {
+                  "type": "array",
+                  "description": "Список создаваемых папок.",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "path": { "type": "string", "description": "Путь к создаваемой папке (включая недостающие родительские)." }
+                    },
+                    "required": ["path"]
+                  }
+                },
+                "conflict": { "type": "string", "enum": ["error", "skip", "overwrite", "rename"], "description": "Поведение, если папка уже существует: error (по умолчанию), skip, overwrite (оставить существующую) или rename (создать с уникальным именем). Если путь занят файлом, создание всё равно ошибка, кроме rename." },
+                "dry_run": { "type": "boolean", "description": "Только проверить пути и показать план с конфликтами, ничего не создавая (по умолчанию false)." }
+              },
+              "required": ["operations"]
+            }
+            """),
+        new(
+            AgentToolNames.BatchCopyFiles,
+            "Пакетно копирует несколько файлов одним вызовом (один шаг и одна карточка подтверждения). Для серии однотипных копирований используй этот инструмент вместо многократных вызовов copy_file. Максимум 500 операций. Поддерживает conflict (error/skip/overwrite/rename) и dry_run.",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "operations": {
+                  "type": "array",
+                  "description": "Список операций копирования.",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "source": { "type": "string", "description": "Путь к исходному файлу." },
+                      "destination": { "type": "string", "description": "Путь к новому файлу. Если указана существующая папка или путь оканчивается на /, файл помещается внутрь неё с исходным именем." },
+                      "overwrite": { "type": "boolean", "description": "Перезаписать существующий файл назначения (эквивалентно conflict=overwrite для этой операции)." }
+                    },
+                    "required": ["source", "destination"]
+                  }
+                },
+                "conflict": { "type": "string", "enum": ["error", "skip", "overwrite", "rename"], "description": "Поведение при существующем файле назначения: error (по умолчанию), skip, overwrite или rename." },
+                "dry_run": { "type": "boolean", "description": "Только проверить пути и показать план с конфликтами, ничего не копируя (по умолчанию false)." }
+              },
+              "required": ["operations"]
+            }
+            """),
+        new(
+            AgentToolNames.BatchMoveFiles,
+            "Пакетно перемещает или переименовывает несколько файлов и папок одним вызовом (один шаг и одна карточка подтверждения). Для серии однотипных перемещений используй этот инструмент вместо многократных вызовов move_file. Максимум 500 операций. Поддерживает conflict (error/skip/overwrite/rename) и dry_run.",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "operations": {
+                  "type": "array",
+                  "description": "Список операций перемещения/переименования.",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "source": { "type": "string", "description": "Исходный путь файла или папки." },
+                      "destination": { "type": "string", "description": "Новый путь файла или папки. Для файла можно указать существующую папку или путь с / на конце — файл будет помещён внутрь неё с исходным именем." },
+                      "overwrite": { "type": "boolean", "description": "Перезаписать существующий файл назначения (эквивалентно conflict=overwrite для этой операции)." }
+                    },
+                    "required": ["source", "destination"]
+                  }
+                },
+                "conflict": { "type": "string", "enum": ["error", "skip", "overwrite", "rename"], "description": "Поведение при существующем пути назначения: error (по умолчанию), skip, overwrite (только для файлов) или rename." },
+                "dry_run": { "type": "boolean", "description": "Только проверить пути и показать план с конфликтами, ничего не перемещая (по умолчанию false)." }
+              },
+              "required": ["operations"]
+            }
+            """),
+        new(
+            AgentToolNames.BatchDeleteFiles,
+            "Пакетно удаляет несколько файлов одним вызовом (один шаг и одна карточка подтверждения). Для серии однотипных удалений используй этот инструмент вместо многократных вызовов delete_file. Максимум 500 операций. Поддерживает skip_missing и dry_run.",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "operations": {
+                  "type": "array",
+                  "description": "Список файлов для удаления.",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "path": { "type": "string", "description": "Путь к удаляемому файлу." }
+                    },
+                    "required": ["path"]
+                  }
+                },
+                "skip_missing": { "type": "boolean", "description": "Пропускать отсутствующие файлы вместо ошибки (по умолчанию false)." },
+                "dry_run": { "type": "boolean", "description": "Только проверить пути и показать план, ничего не удаляя (по умолчанию false)." }
+              },
+              "required": ["operations"]
+            }
+            """),
+        new(
+            AgentToolNames.ListArchive,
+            "Показывает список файлов и их размеры внутри .zip или .7z архива без распаковки.",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "path": { "type": "string", "description": "Путь к .zip или .7z архиву." }
               },
               "required": ["path"]
             }
             """),
         new(
             AgentToolNames.ExtractArchive,
-            "Распаковывает .zip архив в целевую папку с защитой от выхода за её пределы.",
+            "Распаковывает .zip или .7z архив в целевую папку с защитой от выхода за её пределы.",
             """
             {
               "type": "object",
               "properties": {
-                "path": { "type": "string", "description": "Путь к .zip архиву." },
+                "path": { "type": "string", "description": "Путь к .zip или .7z архиву." },
                 "destination": { "type": "string", "description": "Папка для распаковки. Если не указана — папка рядом с архивом." },
                 "overwrite": { "type": "boolean", "description": "Перезаписывать существующие файлы." }
               },
               "required": ["path"]
+            }
+            """),
+        new(
+            AgentToolNames.BatchExtractArchive,
+            "Пакетно распаковывает серию .zip и .7z архивов одним вызовом в целевую папку с защитой от Zip Slip. Поддерживает source_dir и/или явный список archives, flatten, strip_single_root, conflict (skip/overwrite/rename/error) и dry_run. Максимум 200 архивов и 2 ГБ суммарно.",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "source_dir": { "type": "string", "description": "Папка с .zip и .7z архивами. Если указана вместе с archives — списки объединяются." },
+                "archives": {
+                  "type": "array",
+                  "items": { "type": "string" },
+                  "description": "Явный список путей к .zip и .7z архивам."
+                },
+                "pattern": { "type": "string", "description": "Маска отбора файлов в source_dir; по умолчанию выбираются все .zip и .7z." },
+                "destination": { "type": "string", "description": "Целевая папка назначения. Создаётся при необходимости только внутри разрешённых директорий." },
+                "flatten": { "type": "boolean", "description": "Извлекать все файлы плоско в destination без сохранения внутренней структуры (по умолчанию false)." },
+                "strip_single_root": { "type": "boolean", "description": "Если архив содержит одну корневую папку и flatten=false, срезать её (по умолчанию true). Если корневых папок несколько или файлы лежат в корне — не срезать." },
+                "conflict": { "type": "string", "enum": ["skip", "overwrite", "rename", "error"], "description": "Поведение при совпадении имён в destination: skip (по умолчанию), overwrite, rename или error." },
+                "dry_run": { "type": "boolean", "description": "Только проанализировать архивы и показать план с конфликтами, ничего не записывая (по умолчанию false)." }
+              },
+              "required": ["destination"]
             }
             """),
         new(
@@ -306,7 +429,11 @@ public static class AgentToolCatalog
         builder.AppendLine("- Перед изменением файла прочитай его и вноси минимальные точные правки.");
         builder.AppendLine("- Если инструмент вернул ошибку или пользователь отклонил действие, учти это и продолжи решение.");
         builder.AppendLine("- Не выдумывай содержимое файлов: проверяй его через read_file и search_text.");
-        builder.AppendLine("- Для изображений используй read_image, для архивов — list_archive, extract_archive и create_archive.");
+        builder.AppendLine("- Для изображений используй read_image, для архивов — list_archive, extract_archive и create_archive (.zip и .7z поддерживаются для чтения и распаковки; create_archive создаёт .zip).");
+        builder.AppendLine("- Для серии архивов (.zip и .7z) используй batch_extract_archive (один вызов на много архивов), а не вызывай extract_archive по одному.");
+        builder.AppendLine("  В batch_extract_archive: flatten=true извлекает файлы плоско в destination; strip_single_root=true (по умолчанию при flatten=false) срезает единственную корневую папку архива; conflict задаёт поведение при совпадении имён (skip/overwrite/rename/error); dry_run=true только анализирует и показывает план.");
+        builder.AppendLine("- Для серии однотипных файловых операций используй batch_move_files, batch_copy_files, batch_delete_files и batch_create_directories (один вызов на много операций), а не вызывай move_file/copy_file/delete_file/create_directory по одному.");
+        builder.AppendLine("  В них operations — массив операций; conflict задаёт поведение при совпадении имён (error/skip/overwrite/rename, по умолчанию error); dry_run=true только проверяет и показывает план; в batch_delete_files skip_missing=true пропускает отсутствующие файлы. Для move/copy в destination можно указать существующую папку или путь с / на конце — файл будет помещён внутрь неё с исходным именем. Максимум 500 операций за вызов.");
         builder.AppendLine("- Для поиска файлов используй find_files, для точного поиска по коду — search_text (с use_regex при необходимости).");
         builder.AppendLine("- Для документации используй web_search и fetch_url, для команд — run_command, для обмена текстом — read_clipboard и write_clipboard.");
         builder.AppendLine();
@@ -365,8 +492,13 @@ public static class AgentPolicy
             AgentToolNames.CreateDirectory => "Создание папки",
             AgentToolNames.CopyFile => "Копирование файла",
             AgentToolNames.MoveFile => "Перемещение/переименование",
+            AgentToolNames.BatchCreateDirectories => "Пакетное создание папок",
+            AgentToolNames.BatchCopyFiles => "Пакетное копирование файлов",
+            AgentToolNames.BatchMoveFiles => "Пакетное перемещение файлов",
+            AgentToolNames.BatchDeleteFiles => "Пакетное удаление файлов",
             AgentToolNames.ListArchive => "Просмотр архива",
             AgentToolNames.ExtractArchive => "Распаковка архива",
+            AgentToolNames.BatchExtractArchive => "Пакетная распаковка архивов",
             AgentToolNames.CreateArchive => "Создание архива",
             AgentToolNames.ReadImage => "Просмотр изображения",
             AgentToolNames.FindFiles => "Поиск файлов",

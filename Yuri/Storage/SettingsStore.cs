@@ -119,8 +119,40 @@ public sealed class SettingsStore
                 settings.Agent.AutopilotConfirmTools.Add(AgentToolNames.RunCommand);
         }
 
+        if (policyVersion < 4)
+        {
+            var batchPairs = new[]
+            {
+                (Single: AgentToolNames.MoveFile, Batch: AgentToolNames.BatchMoveFiles),
+                (Single: AgentToolNames.CopyFile, Batch: AgentToolNames.BatchCopyFiles),
+                (Single: AgentToolNames.DeleteFile, Batch: AgentToolNames.BatchDeleteFiles),
+                (Single: AgentToolNames.CreateDirectory, Batch: AgentToolNames.BatchCreateDirectories)
+            };
+            foreach (var (single, batch) in batchPairs)
+            {
+                if (settings.Agent.AutopilotConfirmTools.Contains(single, StringComparer.OrdinalIgnoreCase)
+                    && !settings.Agent.AutopilotConfirmTools.Contains(batch, StringComparer.OrdinalIgnoreCase))
+                {
+                    settings.Agent.AutopilotConfirmTools.Add(batch);
+                }
+            }
+        }
+
         if (policyVersion < AgentSettings.CurrentPolicyVersion)
             settings.Agent.PolicyVersion = AgentSettings.CurrentPolicyVersion;
+
+        if (settings.Agent.MaxToolStepsPerResponse <= 0)
+        {
+            settings.Agent.MaxToolStepsPerResponse = AgentSettings.DefaultToolStepsPerResponse;
+        }
+        else
+        {
+            settings.Agent.MaxToolStepsPerResponse = Math.Clamp(
+                settings.Agent.MaxToolStepsPerResponse,
+                AgentSettings.MinToolStepsPerResponse,
+                AgentSettings.MaxToolStepsPerResponseLimit);
+        }
+
         settings.Agent.AllowedDirectories ??= new();
         settings.Agent.IncludePatterns ??= new();
         settings.Agent.ExcludePatterns ??= new()

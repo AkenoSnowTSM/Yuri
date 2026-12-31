@@ -11,6 +11,7 @@ using Avalonia.Threading;
 using Avalonia.VisualTree;
 using System.Diagnostics;
 using System.Text;
+using System.Text.Json;
 using Yuri.Controls;
 using Yuri.Controls.Markdown;
 using Yuri.Controls.Settings;
@@ -48,6 +49,72 @@ public class MainWindow : Window
         "Инструменты уже выполнены, их результаты находятся выше в сообщениях с ролью tool. " +
         "Дай пользователю итоговый ответ по результатам выполнения инструментов: кратко объясни, " +
         "что сделано и что показали результаты. Не завершай ответ пустым сообщением.";
+
+    private static readonly HashSet<string> ParallelReadOnlyTools = new(StringComparer.OrdinalIgnoreCase)
+    {
+        AgentToolNames.ListFiles,
+        AgentToolNames.ReadFile,
+        AgentToolNames.SearchText,
+        AgentToolNames.FindFiles,
+        AgentToolNames.GetFileInfo,
+        AgentToolNames.ListArchive,
+        AgentToolNames.ReadImage
+    };
+
+    private static bool IsParallelReadOnlyTool(string name) => ParallelReadOnlyTools.Contains(name);
+
+    private static string BuildToolCallSignature(ChatToolCall call)
+    {
+        var arguments = call.Arguments ?? "";
+        try
+        {
+            using var document = JsonDocument.Parse(string.IsNullOrWhiteSpace(arguments) ? "{}" : arguments);
+            arguments = SerializeCanonicalJson(document.RootElement);
+        }
+        catch (JsonException)
+        {
+            arguments = arguments.Trim();
+        }
+
+        return call.Name + "\n" + arguments;
+    }
+
+    private static string SerializeCanonicalJson(JsonElement element)
+    {
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.Object:
+                var properties = element.EnumerateObject()
+                    .OrderBy(property => property.Name, StringComparer.Ordinal)
+                    .Select(property => JsonSerializer.Serialize(property.Name) + ":" +
+                                        SerializeCanonicalJson(property.Value));
+                return "{" + string.Join(",", properties) + "}";
+            case JsonValueKind.Array:
+                var items = element.EnumerateArray().Select(SerializeCanonicalJson);
+                return "[" + string.Join(",", items) + "]";
+            default:
+                return JsonSerializer.Serialize(element);
+        }
+    }
+
+    private static string BuildSoftStepLimitReminder(int used, int limit)
+    {
+        var remaining = Math.Max(0, limit - used);
+        return $"Выполнено {used} из {limit} шагов инструментов, осталось {remaining}. " +
+               "Осталось мало шагов: подведи промежуточный итог или сообщи пользователю, что для продолжения " +
+               "потребуется новое сообщение. Не начинай новые длинные цепочки вызовов без необходимости.";
+    }
+
+    private static string BuildStepLimitNotice(int limit)
+    {
+        return $"Достигнут лимит шагов агента ({limit}). Отправьте новое сообщение с просьбой продолжить.";
+    }
+
+    private static string BuildLoopNotice(string toolName)
+    {
+        return $"Обнаружено зацикливание: инструмент «{toolName}» вызван 3 раза подряд с одинаковыми " +
+               "аргументами. Выполнение остановлено — уточните задачу или измените запрос.";
+    }
 
     private readonly IChatTransport _transport;
     private readonly ChatStore _store;
@@ -1636,8 +1703,12 @@ public class MainWindow : Window
         MessageView view,
         CancellationToken ct)
     {
-        const int MaxAgentSteps = 20;
         const int MaxEmptyFinalRetries = 2;
+        var maxAgentSteps = Math.Clamp(
+            _settings.Agent.MaxToolStepsPerResponse,
+            AgentSettings.MinToolStepsPerResponse,
+            AgentSettings.MaxToolStepsPerResponseLimit);
+        var softStepLimit = Math.Max(1, (int)Math.Ceiling(maxAgentSteps * 0.8));
         var activeProfile = _settings.Llm.GetActiveProfile();
         var executor = new AgentToolExecutor(
             _settings.Agent,
@@ -1651,6 +1722,9 @@ public class MainWindow : Window
         var round = 0;
         var emptyFinalRetries = 0;
         string? systemReminder = null;
+        var softReminderSent = false;
+        string? lastCallSignature = null;
+        var repeatCount = 0;
 
         while (true)
         {
@@ -1732,15 +1806,124 @@ public class MainWindow : Window
                 view.Markdown = null;
             }
 
-            var isFirstCall = true;
+            var remainingSlots = maxAgentSteps - assistantMessage.ToolSteps.Count;
+            var allowedCalls = new List<ChatToolCall>();
+            ChatToolCall? loopCall = null;
+            var limitReached = false;
+
             foreach (var call in pendingCalls)
             {
-                ct.ThrowIfCancellationRequested();
-                if (assistantMessage.ToolSteps.Count >= MaxAgentSteps)
+                var signature = BuildToolCallSignature(call);
+                if (string.Equals(signature, lastCallSignature, StringComparison.Ordinal))
                 {
-                    ShowNotice($"Достигнут лимит шагов агента ({MaxAgentSteps}).");
-                    _store.UpdateMessage(assistantMessage);
-                    return;
+                    repeatCount++;
+                }
+                else
+                {
+                    lastCallSignature = signature;
+                    repeatCount = 1;
+                }
+
+                if (repeatCount >= 3)
+                {
+                    loopCall = call;
+                    break;
+                }
+
+                if (allowedCalls.Count >= remainingSlots)
+                {
+                    limitReached = true;
+                    break;
+                }
+
+                allowedCalls.Add(call);
+            }
+
+            if (allowedCalls.Count > 0)
+            {
+                await ExecutePendingToolCallsAsync(
+                    chat,
+                    assistantMessage,
+                    view,
+                    executor,
+                    allowedCalls,
+                    round,
+                    preamble,
+                    ct);
+                RefreshContextUsage();
+                _scroll.ScrollToEnd();
+            }
+
+            view.Markdown = null;
+            round++;
+
+            if (loopCall is not null)
+            {
+                ShowNotice(BuildLoopNotice(loopCall.Name));
+                _store.UpdateMessage(assistantMessage);
+                return;
+            }
+
+            if (limitReached || assistantMessage.ToolSteps.Count >= maxAgentSteps)
+            {
+                ShowNotice(BuildStepLimitNotice(maxAgentSteps));
+                _store.UpdateMessage(assistantMessage);
+                return;
+            }
+
+            if (!softReminderSent && assistantMessage.ToolSteps.Count >= softStepLimit)
+            {
+                softReminderSent = true;
+                systemReminder = BuildSoftStepLimitReminder(
+                    assistantMessage.ToolSteps.Count,
+                    maxAgentSteps);
+            }
+        }
+    }
+
+    private async Task ExecutePendingToolCallsAsync(
+        ChatSession chat,
+        Message assistantMessage,
+        MessageView view,
+        AgentToolExecutor executor,
+        List<ChatToolCall> calls,
+        int round,
+        string preamble,
+        CancellationToken ct)
+    {
+        var isFirstCall = true;
+        var index = 0;
+        while (index < calls.Count)
+        {
+            ct.ThrowIfCancellationRequested();
+            var call = calls[index];
+            if (IsParallelReadOnlyTool(call.Name)
+                && !AgentPolicy.RequiresConfirmation(_settings.Agent, chat, call.Name))
+            {
+                var run = new List<ChatToolCall>();
+                while (index < calls.Count
+                       && IsParallelReadOnlyTool(calls[index].Name)
+                       && !AgentPolicy.RequiresConfirmation(_settings.Agent, chat, calls[index].Name))
+                {
+                    run.Add(calls[index]);
+                    index++;
+                }
+
+                if (run.Count > 1)
+                {
+                    await ExecuteReadOnlyToolBatchAsync(
+                        chat,
+                        assistantMessage,
+                        view,
+                        executor,
+                        run,
+                        round,
+                        isFirstCall ? preamble : null,
+                        ct);
+                    isFirstCall = false;
+                    RefreshContextUsage();
+                    _scroll.ScrollToEnd();
+                    continue;
                 }
 
                 await ExecuteAgentToolCallAsync(
@@ -1748,24 +1931,160 @@ public class MainWindow : Window
                     assistantMessage,
                     view,
                     executor,
-                    call,
+                    run[0],
                     round,
                     isFirstCall ? preamble : null,
                     ct);
                 isFirstCall = false;
                 RefreshContextUsage();
                 _scroll.ScrollToEnd();
+                continue;
             }
 
-            view.Markdown = null;
-            round++;
-            if (assistantMessage.ToolSteps.Count >= MaxAgentSteps)
+            await ExecuteAgentToolCallAsync(
+                chat,
+                assistantMessage,
+                view,
+                executor,
+                call,
+                round,
+                isFirstCall ? preamble : null,
+                ct);
+            isFirstCall = false;
+            index++;
+            RefreshContextUsage();
+            _scroll.ScrollToEnd();
+        }
+    }
+
+    private async Task ExecuteReadOnlyToolBatchAsync(
+        ChatSession chat,
+        Message assistantMessage,
+        MessageView view,
+        AgentToolExecutor executor,
+        List<ChatToolCall> calls,
+        int round,
+        string? contentBefore,
+        CancellationToken ct)
+    {
+        if (view.BlocksPanel is null)
+        {
+            view.BlocksPanel = new StackPanel { Orientation = Orientation.Vertical };
+            view.Content.Children.Add(view.BlocksPanel);
+        }
+
+        var items = new List<ReadOnlyToolBatchItem>();
+        for (var i = 0; i < calls.Count; i++)
+        {
+            var call = calls[i];
+            var step = new AgentToolStep
             {
-                ShowNotice($"Достигнут лимит шагов агента ({MaxAgentSteps}).");
-                _store.UpdateMessage(assistantMessage);
-                return;
+                Id = call.Id,
+                Round = round,
+                ContentBefore = i == 0 ? contentBefore : null,
+                Name = call.Name,
+                Arguments = call.Arguments,
+                Status = AgentToolStatus.Running
+            };
+            assistantMessage.ToolSteps.Add(step);
+
+            var panel = new ToolStepPanel(step);
+            panel.SetRunning($"Подготавливает {call.Name}...");
+            view.BlocksPanel.Children.Add(panel);
+            items.Add(new ReadOnlyToolBatchItem
+            {
+                Call = call,
+                Step = step,
+                Panel = panel
+            });
+        }
+
+        _scroll.ScrollToEnd();
+
+        foreach (var item in items)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                var prepared = executor.Prepare(item.Call.Name, item.Call.Arguments);
+                item.Prepared = prepared;
+                item.Panel.SetRunning(prepared.RunningText);
+                item.Step.TargetPath = prepared.TargetPath;
+                item.Step.Diff = prepared.Diff;
+                item.Step.AddedLines = prepared.AddedLines;
+                item.Step.RemovedLines = prepared.RemovedLines;
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                item.Failed = true;
+                item.Error = ex is AgentToolException ? ex.Message : $"Ошибка инструмента: {ex.Message}";
             }
         }
+
+        var executable = items.Where(item => item.Prepared is not null).ToList();
+        if (executable.Count > 0)
+        {
+            var tasks = executable.Select(async item =>
+            {
+                try
+                {
+                    item.Result = await Task.Run(() => executor.Execute(item.Prepared!, ct), ct);
+                }
+                catch (OperationCanceledException)
+                {
+                    item.Cancelled = true;
+                }
+                catch (Exception ex)
+                {
+                    item.Failed = true;
+                    item.Error = ex is AgentToolException ? ex.Message : $"Ошибка инструмента: {ex.Message}";
+                }
+            }).ToList();
+
+            await Task.WhenAll(tasks);
+        }
+
+        foreach (var item in items)
+        {
+            item.Stopwatch.Stop();
+            var step = item.Step;
+            if (item.Prepared is null)
+            {
+                step.Status = AgentToolStatus.Failed;
+                step.Result = item.Error ?? "Ошибка подготовки инструмента.";
+                step.Summary = $"Ошибка: {item.Call.Name}";
+            }
+            else if (item.Cancelled)
+            {
+                step.Status = AgentToolStatus.Cancelled;
+                step.Result = "Действие отменено.";
+                step.Summary = "Отменено";
+            }
+            else if (item.Failed)
+            {
+                step.Status = AgentToolStatus.Failed;
+                step.Result = item.Error ?? "Ошибка инструмента.";
+                step.Summary = $"Ошибка: {item.Call.Name}";
+            }
+            else
+            {
+                step.Status = AgentToolStatus.Completed;
+                step.Result = item.Result ?? "";
+                step.Summary = item.Prepared.CompletedText;
+                step.ImagePath = item.Prepared.ImagePath;
+            }
+
+            step.DurationMs = (long)Math.Round(item.Stopwatch.Elapsed.TotalMilliseconds);
+            item.Panel.ApplyStep(step);
+        }
+
+        _store.UpdateMessage(assistantMessage);
+        if (ct.IsCancellationRequested)
+            throw new OperationCanceledException(ct);
     }
 
     private void RollbackRoundContent(
@@ -2670,6 +2989,19 @@ public class MainWindow : Window
         }
 
         base.OnKeyDown(e);
+    }
+
+    private sealed class ReadOnlyToolBatchItem
+    {
+        public ChatToolCall Call { get; init; } = null!;
+        public AgentToolStep Step { get; init; } = null!;
+        public ToolStepPanel Panel { get; init; } = null!;
+        public AgentPreparedCall? Prepared { get; set; }
+        public string? Result { get; set; }
+        public string? Error { get; set; }
+        public bool Failed { get; set; }
+        public bool Cancelled { get; set; }
+        public Stopwatch Stopwatch { get; } = Stopwatch.StartNew();
     }
 
     private sealed class MessageView

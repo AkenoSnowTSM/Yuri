@@ -34,8 +34,13 @@ public class AgentSettingsSection : ISettingsCategory
         (AgentToolNames.CreateDirectory, "create_directory — создание папки"),
         (AgentToolNames.CopyFile, "copy_file — копирование файла"),
         (AgentToolNames.MoveFile, "move_file — перемещение/переименование"),
-        (AgentToolNames.ListArchive, "list_archive — просмотр .zip архива"),
-        (AgentToolNames.ExtractArchive, "extract_archive — распаковка .zip архива"),
+        (AgentToolNames.BatchCreateDirectories, "batch_create_directories — пакетное создание папок"),
+        (AgentToolNames.BatchCopyFiles, "batch_copy_files — пакетное копирование файлов"),
+        (AgentToolNames.BatchMoveFiles, "batch_move_files — пакетное перемещение файлов"),
+        (AgentToolNames.BatchDeleteFiles, "batch_delete_files — пакетное удаление файлов"),
+        (AgentToolNames.ListArchive, "list_archive — просмотр .zip/.7z архива"),
+        (AgentToolNames.ExtractArchive, "extract_archive — распаковка .zip/.7z архива"),
+        (AgentToolNames.BatchExtractArchive, "batch_extract_archive — пакетная распаковка .zip/.7z"),
         (AgentToolNames.CreateArchive, "create_archive — создание .zip архива"),
         (AgentToolNames.ReadImage, "read_image — чтение изображения"),
         (AgentToolNames.FindFiles, "find_files — поиск файлов по маске"),
@@ -52,6 +57,7 @@ public class AgentSettingsSection : ISettingsCategory
     private readonly Dictionary<string, CheckBox> _skillChecks = new(StringComparer.OrdinalIgnoreCase);
 
     private ComboBox _defaultModeCombo = null!;
+    private NumericUpDown _maxToolStepsBox = null!;
     private StackPanel _directoriesPanel = null!;
     private TextBox _directoryInput = null!;
     private TextBlock _directoriesStatus = null!;
@@ -75,6 +81,7 @@ public class AgentSettingsSection : ISettingsCategory
 
         var root = new StackPanel { Spacing = GroupSpacing };
         root.Children.Add(CreateDefaultsGroup());
+        root.Children.Add(CreateStepLimitGroup());
         root.Children.Add(CreatePolicyGroup());
         root.Children.Add(CreateDirectoriesGroup());
         root.Children.Add(CreateFiltersGroup());
@@ -85,6 +92,20 @@ public class AgentSettingsSection : ISettingsCategory
     public bool Apply(out string? error)
     {
         error = null;
+        if (_defaultModeCombo is null)
+            return true;
+
+        if (_maxToolStepsBox.Value is not decimal stepsValue
+            || stepsValue != decimal.Truncate(stepsValue)
+            || stepsValue < AgentSettings.MinToolStepsPerResponse
+            || stepsValue > AgentSettings.MaxToolStepsPerResponseLimit)
+        {
+            error = $"Максимум шагов инструментов должен быть целым числом от " +
+                    $"{AgentSettings.MinToolStepsPerResponse} до {AgentSettings.MaxToolStepsPerResponseLimit}.";
+            return false;
+        }
+
+        _settings.MaxToolStepsPerResponse = (int)stepsValue;
 
         _settings.DefaultConfirmationMode = _defaultModeCombo.SelectedIndex == 1
             ? AgentConfirmationMode.Autopilot
@@ -138,6 +159,38 @@ public class AgentSettingsSection : ISettingsCategory
         panel.Children.Add(hint);
 
         return CreateGroup("Режим по умолчанию", panel);
+    }
+
+    private Control CreateStepLimitGroup()
+    {
+        var current = Math.Clamp(
+            _settings.MaxToolStepsPerResponse,
+            AgentSettings.MinToolStepsPerResponse,
+            AgentSettings.MaxToolStepsPerResponseLimit);
+        _maxToolStepsBox = new NumericUpDown
+        {
+            Minimum = AgentSettings.MinToolStepsPerResponse,
+            Maximum = AgentSettings.MaxToolStepsPerResponseLimit,
+            Increment = 1,
+            FormatString = "0",
+            Value = current,
+            Width = 180,
+            Background = InputBackground,
+            Foreground = Foreground,
+            BorderBrush = BorderBrush,
+            BorderThickness = new Thickness(1)
+        };
+        AutomationProperties.SetAutomationId(_maxToolStepsBox, "Settings.Agent.MaxToolStepsPerResponse");
+
+        var panel = new StackPanel { Spacing = FieldSpacing };
+        panel.Children.Add(CreateLabel("Максимум шагов инструментов на один ответ"));
+        panel.Children.Add(_maxToolStepsBox);
+        panel.Children.Add(CreateHint(
+            $"Допустимо от {AgentSettings.MinToolStepsPerResponse} до {AgentSettings.MaxToolStepsPerResponseLimit} шагов " +
+            $"(по умолчанию {AgentSettings.DefaultToolStepsPerResponse}). При достижении 80% лимита модель получит " +
+            "системное напоминание подвести промежуточный итог."));
+
+        return CreateGroup("Лимит шагов инструментов", panel);
     }
 
     private Control CreatePolicyGroup()

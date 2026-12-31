@@ -11,6 +11,10 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using SharpCompress.Archives;
+using SharpCompress.Archives.SevenZip;
+using SharpCompress.Common;
+using SharpCompress.Readers;
 using Yuri.Models;
 using Yuri.Models.Settings;
 using Yuri.Storage;
@@ -21,6 +25,193 @@ public sealed class AgentToolException : Exception
 {
     public AgentToolException(string message) : base(message)
     {
+    }
+}
+
+internal sealed class ArchiveEntryInfo
+{
+    public int Index { get; init; }
+    public string Name { get; init; } = "";
+    public bool IsDirectory { get; init; }
+    public long Length { get; init; }
+    public string? LinkTarget { get; init; }
+}
+
+internal sealed class OpenedArchive : IDisposable
+{
+    private readonly ZipArchive? _zip;
+    private readonly SevenZipArchive? _sevenZip;
+    private readonly List<IArchiveEntry>? _sevenZipEntries;
+
+    public IReadOnlyList<ArchiveEntryInfo> Entries { get; }
+    public bool IsSevenZip => _sevenZip is not null;
+
+    private OpenedArchive(
+        ZipArchive? zip,
+        SevenZipArchive? sevenZip,
+        List<IArchiveEntry>? sevenZipEntries,
+        List<ArchiveEntryInfo> entries)
+    {
+        _zip = zip;
+        _sevenZip = sevenZip;
+        _sevenZipEntries = sevenZipEntries;
+        Entries = entries;
+    }
+
+    public static OpenedArchive Open(string archivePath)
+    {
+        if (IsSevenZipPath(archivePath))
+            return OpenSevenZip(archivePath);
+        if (IsZipPath(archivePath))
+            return OpenZip(archivePath);
+        throw new AgentToolException("Поддерживаются только .zip и .7z архивы.");
+    }
+
+    private static OpenedArchive OpenZip(string archivePath)
+    {
+        var archive = ZipFile.OpenRead(archivePath);
+        try
+        {
+            var entries = new List<ArchiveEntryInfo>(archive.Entries.Count);
+            for (var i = 0; i < archive.Entries.Count; i++)
+            {
+                var entry = archive.Entries[i];
+                var name = entry.FullName ?? "";
+                var isDirectory = IsDirectoryName(name);
+                entries.Add(new ArchiveEntryInfo
+                {
+                    Index = i,
+                    Name = name,
+                    IsDirectory = isDirectory,
+                    Length = isDirectory ? 0 : entry.Length,
+                    LinkTarget = null
+                });
+            }
+
+            return new OpenedArchive(archive, null, null, entries);
+        }
+        catch
+        {
+            archive.Dispose();
+            throw;
+        }
+    }
+
+    private static OpenedArchive OpenSevenZip(string archivePath)
+    {
+        var archive = SevenZipArchive.Open(archivePath, new ReaderOptions());
+        try
+        {
+            var entries = new List<ArchiveEntryInfo>();
+            var archiveEntries = new List<IArchiveEntry>();
+            var index = 0;
+            foreach (var entry in archive.Entries)
+            {
+                var name = entry.Key ?? "";
+                var isDirectory = entry.IsDirectory || IsDirectoryName(name);
+                if (entry.IsEncrypted)
+                    throw new AgentToolException("Зашифрованные .7z архивы не поддерживаются.");
+
+                archiveEntries.Add(entry);
+                entries.Add(new ArchiveEntryInfo
+                {
+                    Index = index,
+                    Name = name,
+                    IsDirectory = isDirectory,
+                    Length = isDirectory ? 0 : Math.Max(0, entry.Size),
+                    LinkTarget = string.IsNullOrWhiteSpace(entry.LinkTarget) ? null : entry.LinkTarget
+                });
+                index++;
+            }
+
+            return new OpenedArchive(null, archive, archiveEntries, entries);
+        }
+        catch
+        {
+            archive.Dispose();
+            throw;
+        }
+    }
+
+    public Stream OpenEntryStream(int index, string expectedName)
+    {
+        if (_zip is not null)
+        {
+            var entry = ResolveZipEntry(index, expectedName);
+            return IsDirectoryName(entry.FullName ?? "") ? Stream.Null : entry.Open();
+        }
+
+        if (_sevenZipEntries is not null)
+        {
+            var entry = ResolveSevenZipEntry(index, expectedName);
+            return entry.IsDirectory || IsDirectoryName(entry.Key ?? "")
+                ? Stream.Null
+                : entry.OpenEntryStream();
+        }
+
+        throw new AgentToolException("Архив не открыт.");
+    }
+
+    private ZipArchiveEntry ResolveZipEntry(int index, string expectedName)
+    {
+        if (index >= 0 && index < _zip!.Entries.Count)
+        {
+            var candidate = _zip.Entries[index];
+            if (string.IsNullOrEmpty(expectedName)
+                || string.Equals(candidate.FullName, expectedName, StringComparison.Ordinal))
+            {
+                return candidate;
+            }
+        }
+
+        if (!string.IsNullOrEmpty(expectedName))
+        {
+            var found = _zip!.Entries.FirstOrDefault(entry =>
+                string.Equals(entry.FullName, expectedName, StringComparison.Ordinal));
+            if (found is not null) return found;
+        }
+
+        throw new AgentToolException("Структура архива изменилась во время распаковки.");
+    }
+
+    private IArchiveEntry ResolveSevenZipEntry(int index, string expectedName)
+    {
+        if (_sevenZipEntries is not null && index >= 0 && index < _sevenZipEntries.Count)
+        {
+            var candidate = _sevenZipEntries[index];
+            if (string.IsNullOrEmpty(expectedName)
+                || string.Equals(candidate.Key ?? "", expectedName, StringComparison.Ordinal))
+            {
+                return candidate;
+            }
+        }
+
+        if (_sevenZipEntries is not null && !string.IsNullOrEmpty(expectedName))
+        {
+            var found = _sevenZipEntries.FirstOrDefault(entry =>
+                string.Equals(entry.Key ?? "", expectedName, StringComparison.Ordinal));
+            if (found is not null) return found;
+        }
+
+        throw new AgentToolException("Структура архива изменилась во время распаковки.");
+    }
+
+    public static bool IsSupportedArchiveExtension(string path) =>
+        IsZipPath(path) || IsSevenZipPath(path);
+
+    private static bool IsZipPath(string path) =>
+        path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsSevenZipPath(string path) =>
+        path.EndsWith(".7z", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsDirectoryName(string name) =>
+        name.EndsWith('/') || name.EndsWith('\\');
+
+    public void Dispose()
+    {
+        _zip?.Dispose();
+        _sevenZip?.Dispose();
     }
 }
 
@@ -63,6 +254,13 @@ public sealed class AgentPreparedCall
     internal int ArchiveEntryCount { get; init; }
     internal int ArchiveDirectoryCount { get; init; }
     internal long ArchiveTotalBytes { get; init; }
+    internal List<string>? BatchArchives { get; init; }
+    internal bool Flatten { get; init; }
+    internal bool StripSingleRoot { get; init; }
+    internal string? ConflictMode { get; init; }
+    internal bool DryRun { get; init; }
+    internal List<BatchFileOperationPlan>? BatchFileOperations { get; init; }
+    internal bool SkipMissing { get; init; }
 }
 
 internal sealed class AgentArchivePlanEntry
@@ -72,6 +270,84 @@ internal sealed class AgentArchivePlanEntry
     public string FullPath { get; init; } = "";
     public bool IsDirectory { get; init; }
     public long Length { get; init; }
+}
+
+internal sealed class BatchArchiveEntryPlan
+{
+    public int EntryIndex { get; init; }
+    public string EntryName { get; init; } = "";
+    public string RelativePath { get; init; } = "";
+    public string FullPath { get; init; } = "";
+    public bool IsDirectory { get; init; }
+    public long Length { get; init; }
+}
+
+internal sealed class BatchArchivePlan
+{
+    public string ArchivePath { get; init; } = "";
+    public List<BatchArchiveEntryPlan> Entries { get; } = new();
+    public List<string> RootFolders { get; } = new();
+    public int RootFileCount { get; set; }
+    public int FileCount { get; set; }
+    public int DirectoryCount { get; set; }
+    public long TotalBytes { get; set; }
+    public string? StrippedRoot { get; set; }
+}
+
+internal sealed class BatchArchivePreScan
+{
+    public string ArchivePath { get; init; } = "";
+    public string? Error { get; set; }
+    public List<ArchiveEntryInfo>? Entries { get; set; }
+    public int EntryCount { get; set; }
+    public int FileCount { get; set; }
+    public int DirectoryCount { get; set; }
+    public long TotalBytes { get; set; }
+}
+
+internal sealed class BatchArchiveOutcome
+{
+    public string ArchivePath { get; init; } = "";
+    public string? Error { get; set; }
+    public string? StrippedRoot { get; set; }
+    public List<string> RootFolders { get; } = new();
+    public int RootFileCount { get; set; }
+    public int FileCount { get; set; }
+    public int DirectoryCount { get; set; }
+    public long TotalBytes { get; set; }
+    public int ProcessedFiles { get; set; }
+    public int SkippedFiles { get; set; }
+    public int RenamedFiles { get; set; }
+    public int ConflictCount { get; set; }
+}
+
+internal sealed class BatchFileOperationPlan
+{
+    public int Index { get; set; }
+    public string SourcePath { get; set; } = "";
+    public string DestinationPath { get; set; } = "";
+    public string RawSource { get; set; } = "";
+    public string RawDestination { get; set; } = "";
+    public string SourceDisplay { get; set; } = "";
+    public string DestinationDisplay { get; set; } = "";
+    public bool IsDirectory { get; set; }
+    public bool Overwrite { get; set; }
+    public string ConflictMode { get; set; } = "error";
+    public string? Error { get; set; }
+}
+
+internal enum BatchFileOperationStatus
+{
+    Processed,
+    Skipped,
+    Error
+}
+
+internal sealed class BatchFileOperationOutcome
+{
+    public BatchFileOperationStatus Status { get; init; }
+    public bool Conflict { get; init; }
+    public string Message { get; init; } = "";
 }
 
 public sealed partial class AgentToolExecutor
@@ -85,6 +361,9 @@ public sealed partial class AgentToolExecutor
     private const int MaxArchiveEntries = 5000;
     private const long MaxArchiveTotalBytes = 512L * 1024 * 1024;
     private const int MaxArchiveListEntries = 1000;
+    private const int MaxBatchArchives = 200;
+    private const long MaxBatchTotalBytes = 2L * 1024 * 1024 * 1024;
+    private const int MaxBatchFileOperations = 500;
     private const int MaxFindEntries = 50000;
     private const int CommandTimeoutSeconds = 60;
     private const int MaxCommandOutputChars = 10000;
@@ -151,8 +430,13 @@ public sealed partial class AgentToolExecutor
             AgentToolNames.CreateDirectory => PrepareCreateDirectory(args),
             AgentToolNames.CopyFile => PrepareCopyFile(args),
             AgentToolNames.MoveFile => PrepareMoveFile(args),
+            AgentToolNames.BatchCreateDirectories => PrepareBatchFileOperations(args, AgentToolNames.BatchCreateDirectories),
+            AgentToolNames.BatchCopyFiles => PrepareBatchFileOperations(args, AgentToolNames.BatchCopyFiles),
+            AgentToolNames.BatchMoveFiles => PrepareBatchFileOperations(args, AgentToolNames.BatchMoveFiles),
+            AgentToolNames.BatchDeleteFiles => PrepareBatchFileOperations(args, AgentToolNames.BatchDeleteFiles),
             AgentToolNames.ListArchive => PrepareListArchive(args),
             AgentToolNames.ExtractArchive => PrepareExtractArchive(args),
+            AgentToolNames.BatchExtractArchive => PrepareBatchExtractArchive(args),
             AgentToolNames.CreateArchive => PrepareCreateArchive(args),
             AgentToolNames.ReadImage => PrepareReadImage(args),
             AgentToolNames.FindFiles => PrepareFindFiles(args),
@@ -182,8 +466,13 @@ public sealed partial class AgentToolExecutor
             AgentToolNames.CreateDirectory => ExecuteCreateDirectory(prepared),
             AgentToolNames.CopyFile => ExecuteCopyFile(prepared),
             AgentToolNames.MoveFile => ExecuteMoveFile(prepared),
+            AgentToolNames.BatchCreateDirectories => ExecuteBatchFileOperations(prepared, ct),
+            AgentToolNames.BatchCopyFiles => ExecuteBatchFileOperations(prepared, ct),
+            AgentToolNames.BatchMoveFiles => ExecuteBatchFileOperations(prepared, ct),
+            AgentToolNames.BatchDeleteFiles => ExecuteBatchFileOperations(prepared, ct),
             AgentToolNames.ListArchive => ExecuteListArchive(prepared),
             AgentToolNames.ExtractArchive => ExecuteExtractArchive(prepared, ct),
+            AgentToolNames.BatchExtractArchive => ExecuteBatchExtractArchive(prepared, ct),
             AgentToolNames.CreateArchive => ExecuteCreateArchive(prepared, ct),
             AgentToolNames.ReadImage => ExecuteReadImage(prepared),
             AgentToolNames.FindFiles => ExecuteFindFiles(prepared, ct),
@@ -798,6 +1087,310 @@ public sealed partial class AgentToolExecutor
         };
     }
 
+    private AgentPreparedCall PrepareBatchFileOperations(JsonElement args, string toolName)
+    {
+        var elements = GetBatchOperationElements(args);
+        if (elements.Count == 0)
+            throw new AgentToolException("Не указаны операции для пакетного выполнения.");
+        if (elements.Count > MaxBatchFileOperations)
+        {
+            throw new AgentToolException(
+                $"Слишком много операций в одном вызове: {elements.Count}. Максимум — {MaxBatchFileOperations}; " +
+                "разбейте на части.");
+        }
+
+        var dryRun = GetOptionalBool(args, "dry_run", "dryRun", false);
+        var conflictMode = toolName == AgentToolNames.BatchDeleteFiles
+            ? "error"
+            : ParseBatchFileConflictMode(args, "error");
+        if (toolName is AgentToolNames.BatchMoveFiles or AgentToolNames.BatchCopyFiles
+            && string.IsNullOrWhiteSpace(GetOptionalString(args, "conflict"))
+            && GetOptionalBool(args, "overwrite", false))
+        {
+            conflictMode = "overwrite";
+        }
+
+        var skipMissing = toolName == AgentToolNames.BatchDeleteFiles
+            && (GetOptionalBool(args, "skip_missing", "skipMissing", false)
+                || GetOptionalBool(args, "ignore_missing", "ignoreMissing", false));
+
+        var plans = new List<BatchFileOperationPlan>(elements.Count);
+        for (var i = 0; i < elements.Count; i++)
+            plans.Add(BuildBatchFileOperationPlan(toolName, i + 1, elements[i], conflictMode));
+
+        var invalidCount = plans.Count(plan => plan.Error is not null);
+        var preview = new StringBuilder();
+        preview.AppendLine($"Операций: {plans.Count}");
+        preview.AppendLine($"dry_run: {(dryRun ? "да" : "нет")}");
+        if (toolName == AgentToolNames.BatchDeleteFiles)
+            preview.AppendLine($"skip_missing: {(skipMissing ? "да" : "нет")}");
+        else
+            preview.AppendLine($"conflict: {conflictMode}");
+        if (invalidCount > 0)
+            preview.AppendLine($"Ошибок валидации: {invalidCount}");
+        preview.AppendLine("Операции:");
+        foreach (var plan in plans.Take(20))
+        {
+            var line = $"{plan.Index}. {DescribeBatchFileOperation(plan, toolName)}";
+            if (plan.Error is not null)
+                line += $" — ошибка: {plan.Error}";
+            preview.AppendLine(line);
+        }
+
+        if (plans.Count > 20)
+            preview.AppendLine($"… ещё {plans.Count - 20}");
+        if (dryRun)
+            preview.AppendLine("Режим dry_run: изменения не вносятся, только проверка и план.");
+        else
+            preview.AppendLine(
+                "Внимание: изменения будут внесены в файловую систему; существующие пути " +
+                "обрабатываются по правилу conflict.");
+
+        var targetPath = plans.Count == 1
+            ? (string.IsNullOrEmpty(plans[0].DestinationDisplay)
+                ? plans[0].SourceDisplay
+                : plans[0].DestinationDisplay)
+            : "";
+
+        return new AgentPreparedCall
+        {
+            ToolName = toolName,
+            TargetPath = targetPath,
+            BatchFileOperations = plans,
+            ConflictMode = conflictMode,
+            DryRun = dryRun,
+            SkipMissing = skipMissing,
+            RunningText = GetBatchFileRunningText(toolName, plans.Count, dryRun),
+            CompletedText = GetBatchFileCompletedText(toolName, plans.Count, dryRun),
+            PreviewText = preview.ToString().TrimEnd()
+        };
+    }
+
+    private static string ParseBatchFileConflictMode(JsonElement args, string fallback)
+    {
+        var conflictMode = (GetOptionalString(args, "conflict") ?? fallback).Trim().ToLowerInvariant();
+        if (conflictMode.Length == 0) conflictMode = fallback;
+        if (conflictMode is not ("error" or "skip" or "overwrite" or "rename"))
+        {
+            throw new AgentToolException(
+                "Параметр conflict должен быть одним из: error, skip, overwrite, rename.");
+        }
+
+        return conflictMode;
+    }
+
+    private static List<JsonElement> GetBatchOperationElements(JsonElement args)
+    {
+        foreach (var name in new[] { "operations", "items", "ops", "paths" })
+        {
+            if (!args.TryGetProperty(name, out var value)) continue;
+            if (value.ValueKind == JsonValueKind.Null) continue;
+            if (value.ValueKind != JsonValueKind.Array)
+                throw new AgentToolException($"Параметр {name} должен быть массивом операций.");
+
+            var list = new List<JsonElement>();
+            foreach (var item in value.EnumerateArray())
+                list.Add(item);
+            return list;
+        }
+
+        throw new AgentToolException("Не указан массив operations (список операций).");
+    }
+
+    private BatchFileOperationPlan BuildBatchFileOperationPlan(
+        string toolName,
+        int index,
+        JsonElement element,
+        string defaultConflictMode)
+    {
+        var plan = new BatchFileOperationPlan { Index = index, ConflictMode = defaultConflictMode };
+        try
+        {
+            switch (toolName)
+            {
+                case AgentToolNames.BatchMoveFiles:
+                case AgentToolNames.BatchCopyFiles:
+                {
+                    if (element.ValueKind != JsonValueKind.Object)
+                        throw new AgentToolException("Операция должна быть объектом с полями source и destination.");
+
+                    plan.RawSource = (GetOptionalString(element, "source", "from", "source_path") ?? "").Trim();
+                    plan.RawDestination = (GetOptionalString(element, "destination", "to", "destination_path", "target") ?? "").Trim();
+                    plan.Overwrite = GetOptionalBool(element, "overwrite", false);
+                    plan.ConflictMode = plan.Overwrite ? "overwrite" : defaultConflictMode;
+                    if (plan.RawSource.Length == 0)
+                        throw new AgentToolException("Не указан обязательный параметр source.");
+                    if (plan.RawDestination.Length == 0)
+                        throw new AgentToolException("Не указан обязательный параметр destination.");
+
+                    var source = ResolvePath(plan.RawSource);
+                    var destination = ResolvePath(plan.RawDestination);
+                    var sourceFileName = Path.GetFileName(source);
+                    var destinationIsFolderHint = plan.RawDestination.EndsWith('\\')
+                                                 || plan.RawDestination.EndsWith('/');
+
+                    if (toolName == AgentToolNames.BatchCopyFiles)
+                    {
+                        if (Directory.Exists(destination) || destinationIsFolderHint)
+                        {
+                            if (File.Exists(destination))
+                                throw new AgentToolException($"Путь назначения указывает на файл, а не на директорию: {destination}");
+                            if (string.IsNullOrEmpty(sourceFileName))
+                                throw new AgentToolException($"Не удалось определить имя файла источника: {source}");
+                            destination = Path.Combine(destination, sourceFileName);
+                        }
+                    }
+                    else
+                    {
+                        var sourceIsFile = File.Exists(source);
+                        if (sourceIsFile && (Directory.Exists(destination) || destinationIsFolderHint))
+                        {
+                            if (File.Exists(destination))
+                                throw new AgentToolException($"Путь назначения указывает на файл, а не на директорию: {destination}");
+                            if (string.IsNullOrEmpty(sourceFileName))
+                                throw new AgentToolException($"Не удалось определить имя файла источника: {source}");
+                            destination = Path.Combine(destination, sourceFileName);
+                        }
+                    }
+
+                    plan.SourcePath = source;
+                    plan.DestinationPath = destination;
+                    plan.SourceDisplay = GetDisplayPath(source);
+                    plan.DestinationDisplay = GetDisplayPath(destination);
+
+                    if (toolName == AgentToolNames.BatchCopyFiles)
+                    {
+                        EnsureAllowedLocation(source);
+                        EnsureAllowedLocation(destination);
+                        if (!File.Exists(source))
+                            throw new AgentToolException($"Исходный файл не найден: {source}");
+                        EnsureAllowed(source, isFile: true);
+                        EnsureAllowed(destination, isFile: true);
+                        if (Directory.Exists(destination))
+                            throw new AgentToolException($"Путь назначения указывает на директорию: {destination}");
+                        if (source.Equals(destination, StringComparison.OrdinalIgnoreCase))
+                            throw new AgentToolException("Исходный и конечный пути совпадают.");
+                        plan.IsDirectory = false;
+                    }
+                    else
+                    {
+                        EnsureAllowedLocation(source);
+                        var isFile = File.Exists(source);
+                        var isDirectory = Directory.Exists(source);
+                        if (!isFile && !isDirectory)
+                            throw new AgentToolException($"Исходный путь не найден: {source}");
+                        EnsureAllowed(source, isFile);
+                        if (isDirectory && IsAllowedRootDirectory(source))
+                            throw new AgentToolException("Нельзя перемещать корневую разрешённую директорию.");
+                        EnsureAllowedLocation(destination);
+                        EnsureAllowed(destination, isFile);
+                        if (source.Equals(destination, StringComparison.OrdinalIgnoreCase))
+                            throw new AgentToolException("Исходный и конечный пути совпадают.");
+                        if (isDirectory && IsUnderDirectory(destination, source))
+                            throw new AgentToolException("Нельзя переместить папку внутрь самой себя.");
+                        if (!isDirectory && Directory.Exists(destination))
+                            throw new AgentToolException($"Путь назначения указывает на директорию: {destination}");
+                        plan.IsDirectory = isDirectory;
+                    }
+                    break;
+                }
+                case AgentToolNames.BatchCreateDirectories:
+                case AgentToolNames.BatchDeleteFiles:
+                {
+                    string rawPath;
+                    if (element.ValueKind == JsonValueKind.String)
+                        rawPath = (element.GetString() ?? "").Trim();
+                    else if (element.ValueKind == JsonValueKind.Object)
+                        rawPath = (GetOptionalString(element, "path", "file", "directory", "target") ?? "").Trim();
+                    else
+                        throw new AgentToolException("Операция должна быть объектом с полем path или строкой пути.");
+
+                    plan.RawSource = rawPath;
+                    if (rawPath.Length == 0)
+                        throw new AgentToolException("Не указан обязательный параметр path.");
+
+                    var target = ResolvePath(rawPath);
+                    plan.SourcePath = target;
+                    plan.SourceDisplay = GetDisplayPath(target);
+                    EnsureAllowedLocation(target);
+                    if (toolName == AgentToolNames.BatchCreateDirectories)
+                    {
+                        EnsureAllowed(target, isFile: false);
+                        plan.IsDirectory = true;
+                    }
+                    else
+                    {
+                        if (Directory.Exists(target))
+                            throw new AgentToolException("delete_file удаляет только файлы, не директории.");
+                        EnsureAllowed(target, isFile: true);
+                    }
+                    break;
+                }
+                default:
+                    throw new AgentToolException($"Неизвестный пакетный инструмент: {toolName}.");
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            plan.Error = ex is AgentToolException ? ex.Message : $"ошибка: {ex.Message}";
+            if (string.IsNullOrEmpty(plan.SourceDisplay))
+                plan.SourceDisplay = plan.RawSource;
+            if (string.IsNullOrEmpty(plan.DestinationDisplay))
+                plan.DestinationDisplay = plan.RawDestination;
+        }
+
+        return plan;
+    }
+
+    private static string DescribeBatchFileOperation(BatchFileOperationPlan plan, string toolName)
+    {
+        var source = string.IsNullOrEmpty(plan.SourceDisplay) ? plan.RawSource : plan.SourceDisplay;
+        if (string.IsNullOrEmpty(source)) source = "(путь не указан)";
+        if (toolName is AgentToolNames.BatchMoveFiles or AgentToolNames.BatchCopyFiles)
+        {
+            var destination = string.IsNullOrEmpty(plan.DestinationDisplay)
+                ? plan.RawDestination
+                : plan.DestinationDisplay;
+            if (string.IsNullOrEmpty(destination)) destination = "(путь не указан)";
+            var verb = toolName == AgentToolNames.BatchMoveFiles ? "переместить" : "скопировать";
+            var kind = plan.IsDirectory ? "папку" : "файл";
+            return $"{verb} {kind}: {source} → {destination}";
+        }
+
+        return toolName switch
+        {
+            AgentToolNames.BatchDeleteFiles => $"удалить файл: {source}",
+            AgentToolNames.BatchCreateDirectories => $"создать папку: {source}",
+            _ => source
+        };
+    }
+
+    private static string GetBatchFileRunningText(string toolName, int count, bool dryRun)
+    {
+        if (dryRun) return $"Анализирует {count} операций...";
+        return toolName switch
+        {
+            AgentToolNames.BatchMoveFiles => $"Пакетно перемещает {count} операций...",
+            AgentToolNames.BatchCopyFiles => $"Пакетно копирует {count} операций...",
+            AgentToolNames.BatchDeleteFiles => $"Пакетно удаляет {count} операций...",
+            AgentToolNames.BatchCreateDirectories => $"Пакетно создаёт папки: {count}...",
+            _ => $"Выполняет {count} операций..."
+        };
+    }
+
+    private static string GetBatchFileCompletedText(string toolName, int count, bool dryRun)
+    {
+        if (dryRun) return $"Проанализировано операций: {count}";
+        return toolName switch
+        {
+            AgentToolNames.BatchMoveFiles => $"Пакетное перемещение завершено: {count} операций",
+            AgentToolNames.BatchCopyFiles => $"Пакетное копирование завершено: {count} операций",
+            AgentToolNames.BatchDeleteFiles => $"Пакетное удаление завершено: {count} операций",
+            AgentToolNames.BatchCreateDirectories => $"Пакетное создание папок завершено: {count} операций",
+            _ => $"Пакетная операция завершена: {count}"
+        };
+    }
+
     private AgentPreparedCall PrepareListArchive(JsonElement args)
     {
         var target = ResolvePath(GetRequiredString(args, "path", "archive", "file"));
@@ -805,7 +1398,7 @@ public sealed partial class AgentToolExecutor
         if (!File.Exists(target))
             throw new AgentToolException($"Архив не найден: {target}");
         EnsureAllowed(target, isFile: true);
-        EnsureZipExtension(target);
+        EnsureSupportedArchiveExtension(target);
 
         var name = Path.GetFileName(target);
         var size = new FileInfo(target).Length;
@@ -828,7 +1421,7 @@ public sealed partial class AgentToolExecutor
         if (!File.Exists(archivePath))
             throw new AgentToolException($"Архив не найден: {archivePath}");
         EnsureAllowed(archivePath, isFile: true);
-        EnsureZipExtension(archivePath);
+        EnsureSupportedArchiveExtension(archivePath);
 
         var rawDestination = GetOptionalString(args, "destination", "target", "to");
         string destination;
@@ -855,16 +1448,21 @@ public sealed partial class AgentToolExecutor
 
         try
         {
-            using var archive = ZipFile.OpenRead(archivePath);
-            for (var i = 0; i < archive.Entries.Count; i++)
+            using var archive = OpenedArchive.Open(archivePath);
+            foreach (var entry in archive.Entries)
             {
-                var entry = archive.Entries[i];
-                if (string.IsNullOrEmpty(entry.FullName)) continue;
-                var isDirectory = entry.FullName.EndsWith('/') || entry.FullName.EndsWith('\\');
-                if (!TryResolveArchiveEntryTarget(destinationRoot, entry.FullName, out var fullPath))
+                if (string.IsNullOrEmpty(entry.Name)) continue;
+                if (!string.IsNullOrWhiteSpace(entry.LinkTarget))
                 {
                     throw new AgentToolException(
-                        $"Архив содержит недопустимый путь (Zip Slip): {entry.FullName}");
+                        "Архив содержит символическую ссылку; распаковка таких архивов не поддерживается.");
+                }
+
+                var isDirectory = entry.IsDirectory;
+                if (!TryResolveArchiveEntryTarget(destinationRoot, entry.Name, out var fullPath))
+                {
+                    throw new AgentToolException(
+                        $"Архив содержит недопустимый путь (Zip Slip): {entry.Name}");
                 }
 
                 if (fullPath.Equals(destinationRoot, StringComparison.OrdinalIgnoreCase))
@@ -905,8 +1503,8 @@ public sealed partial class AgentToolExecutor
 
                 entries.Add(new AgentArchivePlanEntry
                 {
-                    Index = i,
-                    EntryName = entry.FullName,
+                    Index = entry.Index,
+                    EntryName = entry.Name,
                     FullPath = fullPath,
                     IsDirectory = isDirectory,
                     Length = length
@@ -914,6 +1512,14 @@ public sealed partial class AgentToolExecutor
             }
         }
         catch (InvalidDataException ex)
+        {
+            throw new AgentToolException($"Не удалось открыть архив: {ex.Message}");
+        }
+        catch (EndOfStreamException ex)
+        {
+            throw new AgentToolException($"Не удалось открыть архив: {ex.Message}");
+        }
+        catch (SharpCompressException ex)
         {
             throw new AgentToolException($"Не удалось открыть архив: {ex.Message}");
         }
@@ -951,6 +1557,138 @@ public sealed partial class AgentToolExecutor
             ArchiveTotalBytes = totalBytes,
             RunningText = $"Распаковывает {archiveName}...",
             CompletedText = $"Распакован {archiveName}",
+            PreviewText = preview.ToString().TrimEnd()
+        };
+    }
+
+    private AgentPreparedCall PrepareBatchExtractArchive(JsonElement args)
+    {
+        var rawDestination = GetRequiredString(args, "destination", "target", "to");
+        var destination = ResolvePath(rawDestination);
+        EnsureAllowedLocation(destination);
+        if (File.Exists(destination))
+            throw new AgentToolException($"Путь назначения указывает на файл: {destination}");
+        EnsureAllowed(destination, isFile: false);
+        var destinationRoot = Path.GetFullPath(destination);
+
+        var flatten = GetOptionalBool(args, "flatten", false);
+        var stripSingleRoot = GetOptionalBool(args, "strip_single_root", "stripSingleRoot", true);
+        var dryRun = GetOptionalBool(args, "dry_run", "dryRun", false);
+        var conflictMode = (GetOptionalString(args, "conflict") ?? "skip").Trim().ToLowerInvariant();
+        if (conflictMode.Length == 0) conflictMode = "skip";
+        if (conflictMode is not ("skip" or "overwrite" or "rename" or "error"))
+        {
+            throw new AgentToolException(
+                "Параметр conflict должен быть одним из: skip, overwrite, rename, error.");
+        }
+
+        var archives = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void AddArchive(string path)
+        {
+            if (seen.Add(path))
+                archives.Add(path);
+        }
+
+        var explicitArchives = GetStringList(args, "archives", "archive", "files");
+        var rawSourceDir = GetOptionalString(args, "source_dir", "sourceDir", "directory", "path");
+        if (explicitArchives.Count == 0 && string.IsNullOrWhiteSpace(rawSourceDir))
+            throw new AgentToolException("Укажите source_dir или archives (хотя бы один .zip или .7z архив).");
+
+        var rawPattern = GetOptionalString(args, "pattern");
+        var hasCustomPattern = !string.IsNullOrWhiteSpace(rawPattern);
+        var pattern = hasCustomPattern ? rawPattern!.Trim() : "";
+        var patternLabel = hasCustomPattern ? pattern : "*.zip, *.7z";
+        string? sourceDir = null;
+        if (!string.IsNullOrWhiteSpace(rawSourceDir))
+        {
+            sourceDir = ResolvePath(rawSourceDir);
+            EnsureAllowedLocation(sourceDir);
+            if (File.Exists(sourceDir))
+                throw new AgentToolException($"source_dir указывает на файл, а не на папку: {sourceDir}");
+            if (!Directory.Exists(sourceDir))
+                throw new AgentToolException($"Папка с архивами не найдена: {sourceDir}");
+            EnsureAllowed(sourceDir, isFile: false);
+
+            var root = FindContainingRoot(sourceDir) ?? sourceDir;
+            var entries = new List<string>();
+            EnumerateEntries(sourceDir, recursive: false, root, entries, MaxFindEntries, CancellationToken.None);
+            foreach (var entry in entries)
+            {
+                if (Directory.Exists(entry)) continue;
+                if (!OpenedArchive.IsSupportedArchiveExtension(entry)) continue;
+                if (!IsIncluded(entry, root)) continue;
+                var relative = Path.GetRelativePath(root, entry).Replace('\\', '/');
+                if (hasCustomPattern && !MatchesGlobFilter(relative, Path.GetFileName(entry), pattern)) continue;
+                AddArchive(Path.GetFullPath(entry));
+            }
+        }
+
+        foreach (var rawArchive in explicitArchives)
+        {
+            if (string.IsNullOrWhiteSpace(rawArchive)) continue;
+            var archivePath = ResolvePath(rawArchive);
+            EnsureAllowedLocation(archivePath);
+            EnsureAllowed(archivePath, isFile: true);
+            AddArchive(archivePath);
+        }
+
+        if (archives.Count == 0)
+        {
+            throw new AgentToolException(sourceDir is not null
+                ? $"В папке {GetDisplayPath(sourceDir)} не найдено .zip или .7z архивов " +
+                  (hasCustomPattern ? $"по маске «{pattern}»." : ".")
+                : "Не указаны архивы для распаковки.");
+        }
+
+        if (archives.Count > MaxBatchArchives)
+        {
+            throw new AgentToolException(
+                $"Слишком много архивов в одном вызове: {archives.Count}. Максимум — {MaxBatchArchives}; " +
+                "разбейте распаковку на части.");
+        }
+
+        var preview = new StringBuilder();
+        preview.AppendLine($"Архивов: {archives.Count}");
+        preview.AppendLine($"Назначение: {GetDisplayPath(destinationRoot)}");
+        preview.AppendLine($"flatten: {(flatten ? "да" : "нет")}");
+        preview.AppendLine($"strip_single_root: {(stripSingleRoot ? "да" : "нет")}");
+        preview.AppendLine($"conflict: {conflictMode}");
+        preview.AppendLine($"dry_run: {(dryRun ? "да" : "нет")}");
+        if (sourceDir is not null)
+            preview.AppendLine($"source_dir: {GetDisplayPath(sourceDir)} (маска {patternLabel})");
+        preview.AppendLine("Архивы:");
+        foreach (var archive in archives.Take(20))
+            preview.AppendLine($"  {GetDisplayPath(archive)}");
+        if (archives.Count > 20)
+            preview.AppendLine($"  … ещё {archives.Count - 20}");
+        if (dryRun)
+        {
+            preview.AppendLine("Режим dry_run: файлы записываться не будут, только анализ и план.");
+        }
+        else
+        {
+            preview.AppendLine(
+                "Внимание: будет выполнена распаковка в целевую папку; существующие файлы " +
+                "обрабатываются по правилу conflict.");
+        }
+
+        return new AgentPreparedCall
+        {
+            ToolName = AgentToolNames.BatchExtractArchive,
+            TargetPath = destinationRoot,
+            ResolvedPath = destinationRoot,
+            BatchArchives = archives,
+            Flatten = flatten,
+            StripSingleRoot = stripSingleRoot,
+            ConflictMode = conflictMode,
+            DryRun = dryRun,
+            RunningText = dryRun
+                ? $"Анализирует {archives.Count} архивов..."
+                : $"Распаковывает {archives.Count} архивов...",
+            CompletedText = dryRun
+                ? $"Проанализировано архивов: {archives.Count}"
+                : $"Пакетная распаковка завершена: {archives.Count}",
             PreviewText = preview.ToString().TrimEnd()
         };
     }
@@ -2281,16 +3019,525 @@ public sealed partial class AgentToolExecutor
         }
     }
 
+    private string ExecuteBatchFileOperations(AgentPreparedCall prepared, CancellationToken ct)
+    {
+        var plans = prepared.BatchFileOperations ?? new List<BatchFileOperationPlan>();
+        if (plans.Count == 0)
+            throw new AgentToolException("Не указаны операции для пакетного выполнения.");
+        if (plans.Count > MaxBatchFileOperations)
+        {
+            throw new AgentToolException(
+                $"Слишком много операций в одном вызове: {plans.Count}. Максимум — {MaxBatchFileOperations}; " +
+                "разбейте на части.");
+        }
+
+        var toolName = prepared.ToolName;
+        var conflictMode = prepared.ConflictMode ?? "error";
+        var dryRun = prepared.DryRun;
+        var skipMissing = prepared.SkipMissing;
+        var outcomes = new List<BatchFileOperationOutcome>(plans.Count);
+        var plannedTargets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var simulatedDeleted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var plan in plans)
+        {
+            ct.ThrowIfCancellationRequested();
+            BatchFileOperationOutcome outcome;
+            if (plan.Error is not null)
+            {
+                outcome = BatchError($"{DescribeBatchFileOperation(plan, toolName)} — {plan.Error}");
+            }
+            else
+            {
+                try
+                {
+                    outcome = toolName switch
+                    {
+                        AgentToolNames.BatchMoveFiles => ApplyBatchMoveFile(toolName, plan, dryRun, plannedTargets, ct),
+                        AgentToolNames.BatchCopyFiles => ApplyBatchCopyFile(toolName, plan, dryRun, plannedTargets, ct),
+                        AgentToolNames.BatchDeleteFiles => ApplyBatchDeleteFile(toolName, plan, dryRun, skipMissing, simulatedDeleted, ct),
+                        AgentToolNames.BatchCreateDirectories => ApplyBatchCreateDirectory(toolName, plan, dryRun, plannedTargets, ct),
+                        _ => throw new AgentToolException($"Неизвестный пакетный инструмент: {toolName}.")
+                    };
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    outcome = BatchError(
+                        $"{DescribeBatchFileOperation(plan, toolName)} — " +
+                        $"{(ex is AgentToolException ? ex.Message : $"ошибка: {ex.Message}")}");
+                }
+            }
+
+            outcomes.Add(outcome);
+        }
+
+        return FormatBatchFileResult(toolName, outcomes, conflictMode, dryRun, skipMissing);
+    }
+
+    private BatchFileOperationOutcome ApplyBatchMoveFile(
+        string toolName,
+        BatchFileOperationPlan plan,
+        bool dryRun,
+        HashSet<string> plannedTargets,
+        CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var source = plan.SourcePath;
+        var destination = plan.DestinationPath;
+        var isDirectory = plan.IsDirectory;
+        var desc = DescribeBatchFileOperation(plan, toolName);
+        var sourceExists = isDirectory ? Directory.Exists(source) : File.Exists(source);
+        if (!sourceExists)
+            return BatchError($"{desc} — исходный путь не найден: {GetDisplayPath(source)}");
+
+        EnsureAllowedLocation(source);
+        EnsureAllowed(source, isFile: !isDirectory);
+        if (isDirectory && IsAllowedRootDirectory(source))
+            return BatchError($"{desc} — нельзя перемещать корневую разрешённую директорию.");
+        EnsureAllowedLocation(destination);
+        EnsureAllowed(destination, isFile: !isDirectory);
+        if (source.Equals(destination, StringComparison.OrdinalIgnoreCase))
+            return BatchError($"{desc} — исходный и конечный пути совпадают.");
+        if (isDirectory && IsUnderDirectory(destination, source))
+            return BatchError($"{desc} — нельзя переместить папку внутрь самой себя.");
+        if (!isDirectory && Directory.Exists(destination))
+            return BatchError($"{desc} — путь назначения указывает на директорию: {GetDisplayPath(destination)}");
+
+        var mode = plan.ConflictMode;
+        var destinationExists = File.Exists(destination)
+                                || Directory.Exists(destination)
+                                || plannedTargets.Contains(destination);
+        if (destinationExists)
+        {
+            if (mode == "skip")
+            {
+                return BatchSkipped(
+                    $"{desc} — пропущено: путь назначения уже существует: {GetDisplayPath(destination)} (conflict=skip).",
+                    conflict: true);
+            }
+
+            if (mode == "overwrite")
+            {
+                if (isDirectory || Directory.Exists(destination))
+                {
+                    return BatchError(
+                        $"{desc} — конфликт: существующую папку нельзя перезаписать при перемещении (conflict=overwrite).");
+                }
+
+                if (dryRun)
+                {
+                    plannedTargets.Add(destination);
+                    return BatchProcessed(
+                        $"{desc} — будет перезаписан файл назначения (conflict=overwrite).",
+                        conflict: true);
+                }
+
+                EnsureParentDirectory(destination);
+                File.Move(source, destination, overwrite: true);
+                plannedTargets.Add(destination);
+                return BatchProcessed(
+                    $"{desc} — файл перемещён с перезаписью (conflict=overwrite).",
+                    conflict: true);
+            }
+
+            if (mode == "rename")
+            {
+                var unique = GetUniqueBatchFileTargetPath(destination, isDirectory, plannedTargets);
+                if (dryRun)
+                {
+                    plannedTargets.Add(unique);
+                    return BatchProcessed(
+                        $"{desc} — конфликт: будет перемещено с новым именем: {GetDisplayPath(unique)} (conflict=rename).",
+                        conflict: true);
+                }
+
+                EnsureParentDirectory(unique);
+                if (isDirectory) Directory.Move(source, unique);
+                else File.Move(source, unique, overwrite: false);
+                plannedTargets.Add(unique);
+                return BatchProcessed(
+                    $"{desc} — перемещено с новым именем: {GetDisplayPath(unique)} (conflict=rename).",
+                    conflict: true);
+            }
+
+            return BatchError(
+                $"{desc} — конфликт: путь назначения уже существует: {GetDisplayPath(destination)} (conflict=error).");
+        }
+
+        if (dryRun)
+        {
+            plannedTargets.Add(destination);
+            return BatchProcessed($"{desc} — будет выполнено.");
+        }
+
+        EnsureParentDirectory(destination);
+        if (isDirectory) Directory.Move(source, destination);
+        else File.Move(source, destination, overwrite: false);
+        plannedTargets.Add(destination);
+        return BatchProcessed($"{desc} — {(isDirectory ? "папка перемещена" : "файл перемещён")}.");
+    }
+
+    private BatchFileOperationOutcome ApplyBatchCopyFile(
+        string toolName,
+        BatchFileOperationPlan plan,
+        bool dryRun,
+        HashSet<string> plannedTargets,
+        CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var source = plan.SourcePath;
+        var destination = plan.DestinationPath;
+        var desc = DescribeBatchFileOperation(plan, toolName);
+        if (!File.Exists(source))
+            return BatchError($"{desc} — исходный файл не найден: {GetDisplayPath(source)}");
+
+        EnsureAllowedLocation(source);
+        EnsureAllowed(source, isFile: true);
+        EnsureAllowedLocation(destination);
+        EnsureAllowed(destination, isFile: true);
+        if (Directory.Exists(destination))
+            return BatchError($"{desc} — путь назначения указывает на директорию: {GetDisplayPath(destination)}");
+        if (source.Equals(destination, StringComparison.OrdinalIgnoreCase))
+            return BatchError($"{desc} — исходный и конечный пути совпадают.");
+
+        var mode = plan.ConflictMode;
+        var destinationExists = File.Exists(destination) || plannedTargets.Contains(destination);
+        if (destinationExists)
+        {
+            if (mode == "skip")
+            {
+                return BatchSkipped(
+                    $"{desc} — пропущено: файл назначения уже существует: {GetDisplayPath(destination)} (conflict=skip).",
+                    conflict: true);
+            }
+
+            if (mode == "overwrite")
+            {
+                if (dryRun)
+                {
+                    plannedTargets.Add(destination);
+                    return BatchProcessed(
+                        $"{desc} — будет перезаписан файл назначения (conflict=overwrite).",
+                        conflict: true);
+                }
+
+                EnsureParentDirectory(destination);
+                CopyFileWithCancellation(source, destination, overwrite: true, ct);
+                plannedTargets.Add(destination);
+                return BatchProcessed(
+                    $"{desc} — файл скопирован с перезаписью (conflict=overwrite).",
+                    conflict: true);
+            }
+
+            if (mode == "rename")
+            {
+                var unique = GetUniqueBatchFileTargetPath(destination, isDirectory: false, plannedTargets);
+                if (dryRun)
+                {
+                    plannedTargets.Add(unique);
+                    return BatchProcessed(
+                        $"{desc} — конфликт: будет скопировано с новым именем: {GetDisplayPath(unique)} (conflict=rename).",
+                        conflict: true);
+                }
+
+                EnsureParentDirectory(unique);
+                CopyFileWithCancellation(source, unique, overwrite: false, ct);
+                plannedTargets.Add(unique);
+                return BatchProcessed(
+                    $"{desc} — скопировано с новым именем: {GetDisplayPath(unique)} (conflict=rename).",
+                    conflict: true);
+            }
+
+            return BatchError(
+                $"{desc} — конфликт: файл назначения уже существует: {GetDisplayPath(destination)} (conflict=error).");
+        }
+
+        if (dryRun)
+        {
+            plannedTargets.Add(destination);
+            return BatchProcessed($"{desc} — будет выполнено.");
+        }
+
+        EnsureParentDirectory(destination);
+        CopyFileWithCancellation(source, destination, overwrite: false, ct);
+        plannedTargets.Add(destination);
+        return BatchProcessed($"{desc} — файл скопирован.");
+    }
+
+    private BatchFileOperationOutcome ApplyBatchDeleteFile(
+        string toolName,
+        BatchFileOperationPlan plan,
+        bool dryRun,
+        bool skipMissing,
+        HashSet<string> simulatedDeleted,
+        CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var target = plan.SourcePath;
+        var desc = DescribeBatchFileOperation(plan, toolName);
+        EnsureAllowedLocation(target);
+        if (Directory.Exists(target))
+            return BatchError($"{desc} — delete_file удаляет только файлы, не директории.");
+        EnsureAllowed(target, isFile: true);
+
+        if (!File.Exists(target) || simulatedDeleted.Contains(target))
+        {
+            if (skipMissing)
+            {
+                return BatchSkipped(
+                    $"{desc} — пропущено: файл не найден: {GetDisplayPath(target)} (skip_missing).");
+            }
+
+            return BatchError($"{desc} — файл не найден: {GetDisplayPath(target)}");
+        }
+
+        if (dryRun)
+        {
+            simulatedDeleted.Add(target);
+            return BatchProcessed($"{desc} — будет удалён.");
+        }
+
+        File.Delete(target);
+        simulatedDeleted.Add(target);
+        return BatchProcessed($"{desc} — файл удалён.");
+    }
+
+    private BatchFileOperationOutcome ApplyBatchCreateDirectory(
+        string toolName,
+        BatchFileOperationPlan plan,
+        bool dryRun,
+        HashSet<string> plannedTargets,
+        CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var target = plan.SourcePath;
+        var desc = DescribeBatchFileOperation(plan, toolName);
+        EnsureAllowedLocation(target);
+        EnsureAllowed(target, isFile: false);
+
+        var directoryExists = Directory.Exists(target) || plannedTargets.Contains(target);
+        var fileExists = File.Exists(target);
+        var mode = plan.ConflictMode;
+        if (directoryExists || fileExists)
+        {
+            if (mode == "skip")
+            {
+                return BatchSkipped(
+                    $"{desc} — пропущено: путь уже существует: {GetDisplayPath(target)} (conflict=skip).",
+                    conflict: true);
+            }
+
+            if (mode == "rename")
+            {
+                var unique = GetUniqueBatchFileTargetPath(target, isDirectory: true, plannedTargets);
+                if (dryRun)
+                {
+                    plannedTargets.Add(unique);
+                    return BatchProcessed(
+                        $"{desc} — конфликт: будет создана папка с новым именем: {GetDisplayPath(unique)} (conflict=rename).",
+                        conflict: true);
+                }
+
+                Directory.CreateDirectory(unique);
+                plannedTargets.Add(unique);
+                return BatchProcessed(
+                    $"{desc} — создана папка с новым именем: {GetDisplayPath(unique)} (conflict=rename).",
+                    conflict: true);
+            }
+
+            if (mode == "overwrite")
+            {
+                if (fileExists)
+                {
+                    return BatchError(
+                        $"{desc} — конфликт: по пути уже существует файл, нельзя создать папку: " +
+                        $"{GetDisplayPath(target)} (conflict=overwrite).");
+                }
+
+                plannedTargets.Add(target);
+                if (dryRun)
+                {
+                    return BatchProcessed(
+                        $"{desc} — папка уже существует, будет оставлена без изменений (conflict=overwrite).",
+                        conflict: true);
+                }
+
+                Directory.CreateDirectory(target);
+                return BatchProcessed(
+                    $"{desc} — папка уже существует, оставлена без изменений (conflict=overwrite).",
+                    conflict: true);
+            }
+
+            return BatchError(
+                $"{desc} — конфликт: путь уже существует: {GetDisplayPath(target)} (conflict=error).");
+        }
+
+        if (dryRun)
+        {
+            plannedTargets.Add(target);
+            return BatchProcessed($"{desc} — будет создана.");
+        }
+
+        try
+        {
+            Directory.CreateDirectory(target);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new AgentToolException($"Не удалось создать папку: {ex.Message}");
+        }
+
+        plannedTargets.Add(target);
+        return BatchProcessed($"{desc} — папка создана.");
+    }
+
+    private static void EnsureParentDirectory(string destination)
+    {
+        var directory = Path.GetDirectoryName(destination);
+        if (!string.IsNullOrEmpty(directory))
+            Directory.CreateDirectory(directory);
+    }
+
+    private static void CopyFileWithCancellation(
+        string source,
+        string destination,
+        bool overwrite,
+        CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var directory = Path.GetDirectoryName(destination) ?? "";
+        var tempPath = Path.Combine(
+            directory,
+            $".{Path.GetFileName(destination)}.{Guid.NewGuid():N}.tmp");
+        try
+        {
+            using (var input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read))
+            using (var output = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                CopyStreamWithCancellation(input, output, ct);
+            }
+
+            ct.ThrowIfCancellationRequested();
+            if (!overwrite && (File.Exists(destination) || Directory.Exists(destination)))
+                throw new IOException($"Файл назначения уже существует: {destination}");
+
+            File.Move(tempPath, destination, overwrite);
+            tempPath = "";
+        }
+        finally
+        {
+            if (tempPath.Length > 0)
+            {
+                try
+                {
+                    if (File.Exists(tempPath)) File.Delete(tempPath);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // Временный файл не удалось удалить — не критично.
+                }
+            }
+        }
+    }
+
+    private static string GetUniqueBatchFileTargetPath(
+        string fullPath,
+        bool isDirectory,
+        HashSet<string> plannedTargets)
+    {
+        fullPath = Path.TrimEndingDirectorySeparator(fullPath);
+        var directory = Path.GetDirectoryName(fullPath) ?? "";
+        var fileName = Path.GetFileName(fullPath);
+        var stem = isDirectory ? fileName : Path.GetFileNameWithoutExtension(fileName);
+        var extension = isDirectory ? "" : Path.GetExtension(fileName);
+        if (string.IsNullOrEmpty(stem)) stem = "file";
+        for (var i = 1; i <= 10000; i++)
+        {
+            var candidate = Path.Combine(directory, $"{stem} ({i}){extension}");
+            if (!File.Exists(candidate)
+                && !Directory.Exists(candidate)
+                && !plannedTargets.Contains(candidate))
+            {
+                return candidate;
+            }
+        }
+
+        throw new AgentToolException($"Не удалось подобрать уникальное имя для {fullPath}.");
+    }
+
+    private static BatchFileOperationOutcome BatchError(string message) =>
+        new() { Status = BatchFileOperationStatus.Error, Message = message };
+
+    private static BatchFileOperationOutcome BatchSkipped(string message, bool conflict = false) =>
+        new() { Status = BatchFileOperationStatus.Skipped, Conflict = conflict, Message = message };
+
+    private static BatchFileOperationOutcome BatchProcessed(string message, bool conflict = false) =>
+        new() { Status = BatchFileOperationStatus.Processed, Conflict = conflict, Message = message };
+
+    private static string FormatBatchFileResult(
+        string toolName,
+        IReadOnlyList<BatchFileOperationOutcome> outcomes,
+        string conflictMode,
+        bool dryRun,
+        bool skipMissing)
+    {
+        var processed = outcomes.Count(outcome => outcome.Status == BatchFileOperationStatus.Processed);
+        var skipped = outcomes.Count(outcome => outcome.Status == BatchFileOperationStatus.Skipped);
+        var errors = outcomes.Count(outcome => outcome.Status == BatchFileOperationStatus.Error);
+        var conflicts = outcomes.Count(outcome => outcome.Conflict);
+
+        var builder = new StringBuilder();
+        builder.AppendLine(GetBatchFileOperationTitle(toolName));
+        if (dryRun)
+            builder.AppendLine("Режим dry_run: изменения не вносились, показан только план.");
+        builder.AppendLine(
+            $"Операций: {outcomes.Count} (успешно: {processed}, пропущено: {skipped}, " +
+            $"ошибок: {errors}, конфликтов: {conflicts})");
+        if (toolName == AgentToolNames.BatchDeleteFiles)
+            builder.AppendLine($"skip_missing: {(skipMissing ? "да" : "нет")}");
+        else
+            builder.AppendLine($"Правило конфликтов: {conflictMode}");
+        builder.AppendLine();
+
+        for (var i = 0; i < outcomes.Count; i++)
+        {
+            var outcome = outcomes[i];
+            var label = outcome.Status switch
+            {
+                BatchFileOperationStatus.Processed => dryRun ? "ПЛАН" : "OK",
+                BatchFileOperationStatus.Skipped => "ПРОПУЩЕНО",
+                _ => "ОШИБКА"
+            };
+            builder.AppendLine($"{i + 1}. {label}: {outcome.Message}");
+        }
+
+        return builder.ToString().TrimEnd();
+    }
+
+    private static string GetBatchFileOperationTitle(string toolName) => toolName switch
+    {
+        AgentToolNames.BatchMoveFiles => "Пакетное перемещение файлов",
+        AgentToolNames.BatchCopyFiles => "Пакетное копирование файлов",
+        AgentToolNames.BatchDeleteFiles => "Пакетное удаление файлов",
+        AgentToolNames.BatchCreateDirectories => "Пакетное создание папок",
+        _ => "Пакетная файловая операция"
+    };
+
     private string ExecuteListArchive(AgentPreparedCall prepared)
     {
         var target = prepared.ResolvedPath!;
         try
         {
-            using var archive = ZipFile.OpenRead(target);
+            using var archive = OpenedArchive.Open(target);
+            var entries = archive.Entries;
             var lines = new List<string>();
             long totalBytes = 0;
             var shown = 0;
-            foreach (var entry in archive.Entries)
+            foreach (var entry in entries)
             {
                 if (shown >= MaxArchiveListEntries)
                 {
@@ -2298,15 +3545,14 @@ public sealed partial class AgentToolExecutor
                     break;
                 }
 
-                var isDirectory = entry.FullName.EndsWith('/') || entry.FullName.EndsWith('\\');
-                if (isDirectory)
+                if (entry.IsDirectory)
                 {
-                    lines.Add($"{entry.FullName} (папка)");
+                    lines.Add($"{entry.Name} (папка)");
                 }
                 else
                 {
                     totalBytes += entry.Length;
-                    lines.Add(FormatEntry(entry.FullName, entry.Length));
+                    lines.Add(FormatEntry(entry.Name, entry.Length));
                 }
 
                 shown++;
@@ -2317,12 +3563,20 @@ public sealed partial class AgentToolExecutor
 
             var builder = new StringBuilder();
             builder.AppendLine($"Архив: {GetDisplayPath(target)}");
-            builder.AppendLine($"Элементов: {archive.Entries.Count}, общий размер: {FormatByteSize(totalBytes)}");
+            builder.AppendLine($"Элементов: {entries.Count}, общий размер: {FormatByteSize(totalBytes)}");
             foreach (var line in lines)
                 builder.AppendLine(line);
             return builder.ToString().TrimEnd();
         }
         catch (InvalidDataException ex)
+        {
+            throw new AgentToolException($"Не удалось открыть архив: {ex.Message}");
+        }
+        catch (EndOfStreamException ex)
+        {
+            throw new AgentToolException($"Не удалось открыть архив: {ex.Message}");
+        }
+        catch (SharpCompressException ex)
         {
             throw new AgentToolException($"Не удалось открыть архив: {ex.Message}");
         }
@@ -2340,7 +3594,7 @@ public sealed partial class AgentToolExecutor
         try
         {
             Directory.CreateDirectory(destinationRoot);
-            using var archive = ZipFile.OpenRead(archivePath);
+            using var archive = OpenedArchive.Open(archivePath);
             var extractedFiles = 0;
             var extractedDirectories = 0;
 
@@ -2354,22 +3608,19 @@ public sealed partial class AgentToolExecutor
                     continue;
                 }
 
-                if (plan.Index < 0 || plan.Index >= archive.Entries.Count)
-                    throw new AgentToolException("Структура архива изменилась во время распаковки.");
                 if (!prepared.Overwrite && File.Exists(plan.FullPath))
                     throw new AgentToolException($"Файл уже существует: {plan.FullPath}");
 
                 var directory = Path.GetDirectoryName(plan.FullPath);
                 if (!string.IsNullOrEmpty(directory))
                     Directory.CreateDirectory(directory);
-                var entry = archive.Entries[plan.Index];
-                using var input = entry.Open();
+                using var input = archive.OpenEntryStream(plan.Index, plan.EntryName);
                 using var output = new FileStream(
                     plan.FullPath,
                     prepared.Overwrite ? FileMode.Create : FileMode.CreateNew,
                     FileAccess.Write,
                     FileShare.None);
-                input.CopyTo(output);
+                CopyStreamWithCancellation(input, output, ct);
                 extractedFiles++;
             }
 
@@ -2380,10 +3631,575 @@ public sealed partial class AgentToolExecutor
         {
             throw new AgentToolException($"Не удалось распаковать архив: {ex.Message}");
         }
+        catch (EndOfStreamException ex)
+        {
+            throw new AgentToolException($"Не удалось открыть архив: {ex.Message}");
+        }
+        catch (SharpCompressException ex)
+        {
+            throw new AgentToolException($"Не удалось распаковать архив: {ex.Message}");
+        }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             throw new AgentToolException($"Не удалось распаковать архив: {ex.Message}");
         }
+    }
+
+    private string ExecuteBatchExtractArchive(AgentPreparedCall prepared, CancellationToken ct)
+    {
+        var archivePaths = prepared.BatchArchives ?? new List<string>();
+        var destinationRoot = prepared.ResolvedPath!;
+        var flatten = prepared.Flatten;
+        var stripSingleRoot = prepared.StripSingleRoot;
+        var conflictMode = prepared.ConflictMode ?? "skip";
+        var dryRun = prepared.DryRun;
+
+        if (archivePaths.Count == 0)
+            throw new AgentToolException("Не указаны архивы для пакетной распаковки.");
+        if (archivePaths.Count > MaxBatchArchives)
+        {
+            throw new AgentToolException(
+                $"Слишком много архивов в одном вызове: {archivePaths.Count}. Максимум — {MaxBatchArchives}; " +
+                "разбейте распаковку на части.");
+        }
+
+        var preScans = new List<BatchArchivePreScan>(archivePaths.Count);
+        long batchTotalBytes = 0;
+        foreach (var archivePath in archivePaths)
+        {
+            ct.ThrowIfCancellationRequested();
+            var scan = PreScanBatchArchive(archivePath, ct);
+            preScans.Add(scan);
+            if (scan.Error is not null) continue;
+
+            batchTotalBytes += scan.TotalBytes;
+            if (batchTotalBytes > MaxBatchTotalBytes)
+            {
+                throw new AgentToolException(
+                    $"Суммарный размер архивов в батче превышает {FormatByteSize(MaxBatchTotalBytes)}. " +
+                    "Разбейте распаковку на части.");
+            }
+        }
+
+        var outcomes = new List<BatchArchiveOutcome>(preScans.Count);
+        var plannedTargets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var destinationCreated = false;
+
+        foreach (var scan in preScans)
+        {
+            ct.ThrowIfCancellationRequested();
+            var outcome = new BatchArchiveOutcome
+            {
+                ArchivePath = scan.ArchivePath,
+                FileCount = scan.FileCount,
+                DirectoryCount = scan.DirectoryCount,
+                TotalBytes = scan.TotalBytes
+            };
+
+            if (scan.Error is not null)
+            {
+                outcome.Error = scan.Error;
+                outcomes.Add(outcome);
+                continue;
+            }
+
+            try
+            {
+                var plan = BuildBatchArchivePlan(
+                    scan,
+                    destinationRoot,
+                    flatten,
+                    stripSingleRoot,
+                    ct);
+                outcome.FileCount = plan.FileCount;
+                outcome.DirectoryCount = plan.DirectoryCount;
+                outcome.TotalBytes = plan.TotalBytes;
+                outcome.StrippedRoot = plan.StrippedRoot;
+                outcome.RootFolders.AddRange(plan.RootFolders);
+                outcome.RootFileCount = plan.RootFileCount;
+
+                if (!dryRun && plan.Entries.Count > 0 && !destinationCreated)
+                {
+                    Directory.CreateDirectory(destinationRoot);
+                    destinationCreated = true;
+                }
+
+                ApplyBatchArchivePlan(
+                    plan,
+                    destinationRoot,
+                    conflictMode,
+                    dryRun,
+                    plannedTargets,
+                    outcome,
+                    ct);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                outcome.Error = ex is AgentToolException ? ex.Message : $"ошибка: {ex.Message}";
+            }
+
+            outcomes.Add(outcome);
+        }
+
+        return FormatBatchExtractResult(
+            outcomes,
+            destinationRoot,
+            flatten,
+            stripSingleRoot,
+            conflictMode,
+            dryRun,
+            batchTotalBytes);
+    }
+
+    private BatchArchivePreScan PreScanBatchArchive(string archivePath, CancellationToken ct)
+    {
+        var result = new BatchArchivePreScan { ArchivePath = archivePath };
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!File.Exists(archivePath))
+            {
+                result.Error = "архив не найден";
+                return result;
+            }
+
+            if (!OpenedArchive.IsSupportedArchiveExtension(archivePath))
+            {
+                result.Error = "поддерживаются только .zip и .7z архивы";
+                return result;
+            }
+
+            using var archive = OpenedArchive.Open(archivePath);
+            var entries = new List<ArchiveEntryInfo>(archive.Entries.Count);
+            foreach (var entry in archive.Entries)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (string.IsNullOrEmpty(entry.Name)) continue;
+                if (!string.IsNullOrWhiteSpace(entry.LinkTarget))
+                {
+                    result.Error = "архив содержит символическую ссылку; распаковка не поддерживается";
+                    return result;
+                }
+
+                result.EntryCount++;
+                if (result.EntryCount > MaxArchiveEntries)
+                {
+                    result.Error = $"слишком много элементов в архиве (максимум {MaxArchiveEntries})";
+                    return result;
+                }
+
+                if (entry.IsDirectory)
+                {
+                    result.DirectoryCount++;
+                }
+                else
+                {
+                    result.FileCount++;
+                    result.TotalBytes += entry.Length;
+                    if (result.TotalBytes > MaxArchiveTotalBytes)
+                    {
+                        result.Error =
+                            $"суммарный размер распакованных файлов превышает {FormatByteSize(MaxArchiveTotalBytes)}";
+                        return result;
+                    }
+                }
+
+                entries.Add(entry);
+            }
+
+            result.Entries = entries;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (AgentToolException ex)
+        {
+            result.Error = ex.Message;
+        }
+        catch (InvalidDataException ex)
+        {
+            result.Error = $"не удалось открыть архив: {ex.Message}";
+        }
+        catch (EndOfStreamException ex)
+        {
+            result.Error = $"не удалось открыть архив: {ex.Message}";
+        }
+        catch (SharpCompressException ex)
+        {
+            result.Error = $"не удалось открыть архив: {ex.Message}";
+        }
+        catch (Exception ex)
+        {
+            result.Error = $"не удалось прочитать архив: {ex.Message}";
+        }
+
+        return result;
+    }
+
+    private BatchArchivePlan BuildBatchArchivePlan(
+        BatchArchivePreScan scan,
+        string destinationRoot,
+        bool flatten,
+        bool stripSingleRoot,
+        CancellationToken ct)
+    {
+        var archivePath = scan.ArchivePath;
+        var sourceEntries = scan.Entries ?? new List<ArchiveEntryInfo>();
+        var tempEntries = new List<(int Index, string Name, string[] Segments, bool IsDirectory, long Length)>();
+        var rootSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var rootFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var rootFileCount = 0;
+        var hasFile = false;
+        var hasRootFile = false;
+
+        foreach (var entry in sourceEntries)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (string.IsNullOrEmpty(entry.Name)) continue;
+            if (!string.IsNullOrWhiteSpace(entry.LinkTarget))
+            {
+                throw new AgentToolException(
+                    "Архив содержит символическую ссылку; распаковка таких архивов не поддерживается.");
+            }
+
+            if (!TryGetArchiveEntrySegments(entry.Name, out var segments))
+            {
+                throw new AgentToolException(
+                    $"Архив содержит недопустимый путь (Zip Slip): {entry.Name}");
+            }
+
+            var isDirectory = entry.IsDirectory;
+            if (tempEntries.Count >= MaxArchiveEntries)
+            {
+                throw new AgentToolException(
+                    $"В архиве слишком много элементов (максимум {MaxArchiveEntries}).");
+            }
+
+            rootSet.Add(segments[0]);
+            if (isDirectory || segments.Length > 1)
+                rootFolders.Add(segments[0]);
+            else
+                rootFileCount++;
+            if (!isDirectory)
+            {
+                hasFile = true;
+                if (segments.Length == 1) hasRootFile = true;
+            }
+
+            tempEntries.Add((entry.Index, entry.Name, segments, isDirectory, isDirectory ? 0 : entry.Length));
+        }
+
+        var plan = new BatchArchivePlan { ArchivePath = archivePath };
+        plan.RootFolders.AddRange(rootFolders.OrderBy(folder => folder, StringComparer.OrdinalIgnoreCase));
+        plan.RootFileCount = rootFileCount;
+        if (!flatten && stripSingleRoot && hasFile && !hasRootFile && rootSet.Count == 1)
+            plan.StrippedRoot = rootSet.First();
+
+        foreach (var item in tempEntries)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (item.IsDirectory && flatten) continue;
+
+            string[] relativeSegments;
+            if (flatten)
+            {
+                relativeSegments = new[] { item.Segments[^1] };
+            }
+            else if (plan.StrippedRoot is not null)
+            {
+                if (item.Segments.Length <= 1)
+                {
+                    if (item.IsDirectory) continue;
+                    relativeSegments = item.Segments;
+                }
+                else
+                {
+                    relativeSegments = item.Segments.Skip(1).ToArray();
+                }
+            }
+            else
+            {
+                relativeSegments = item.Segments;
+            }
+
+            if (relativeSegments.Length == 0) continue;
+            var relativePath = string.Join('/', relativeSegments);
+            if (!TryResolveArchiveEntryTarget(destinationRoot, relativePath, out var fullPath))
+            {
+                throw new AgentToolException(
+                    $"Архив содержит недопустимый путь (Zip Slip): {item.Name}");
+            }
+
+            if (fullPath.Equals(destinationRoot, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            EnsureAllowed(fullPath, isFile: !item.IsDirectory);
+            if (plan.Entries.Count >= MaxArchiveEntries)
+            {
+                throw new AgentToolException(
+                    $"В архиве слишком много элементов (максимум {MaxArchiveEntries}).");
+            }
+
+            if (item.IsDirectory)
+            {
+                plan.DirectoryCount++;
+            }
+            else
+            {
+                plan.FileCount++;
+                plan.TotalBytes += item.Length;
+                if (plan.TotalBytes > MaxArchiveTotalBytes)
+                {
+                    throw new AgentToolException(
+                        $"Суммарный размер распакованных файлов превышает {FormatByteSize(MaxArchiveTotalBytes)}.");
+                }
+            }
+
+            plan.Entries.Add(new BatchArchiveEntryPlan
+            {
+                EntryIndex = item.Index,
+                EntryName = item.Name,
+                RelativePath = relativePath,
+                FullPath = fullPath,
+                IsDirectory = item.IsDirectory,
+                Length = item.Length
+            });
+        }
+
+        return plan;
+    }
+
+    private void ApplyBatchArchivePlan(
+        BatchArchivePlan plan,
+        string destinationRoot,
+        string conflictMode,
+        bool dryRun,
+        HashSet<string> plannedTargets,
+        BatchArchiveOutcome outcome,
+        CancellationToken ct)
+    {
+        if (conflictMode == "error")
+        {
+            var localTargets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in plan.Entries)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (entry.IsDirectory)
+                {
+                    if (File.Exists(entry.FullPath))
+                    {
+                        throw new AgentToolException(
+                            $"По пути папки существует файл: {GetDisplayPath(entry.FullPath)}");
+                    }
+
+                    if (!localTargets.Add(entry.FullPath))
+                    {
+                        throw new AgentToolException(
+                            $"Конфликт имён: {GetDisplayPath(entry.FullPath)} уже существует (conflict=error).");
+                    }
+
+                    continue;
+                }
+
+                if (File.Exists(entry.FullPath)
+                    || Directory.Exists(entry.FullPath)
+                    || plannedTargets.Contains(entry.FullPath)
+                    || !localTargets.Add(entry.FullPath))
+                {
+                    throw new AgentToolException(
+                        $"Конфликт имён: {GetDisplayPath(entry.FullPath)} уже существует (conflict=error).");
+                }
+            }
+        }
+
+        OpenedArchive? archive = null;
+        try
+        {
+            if (!dryRun)
+                archive = OpenedArchive.Open(plan.ArchivePath);
+
+            foreach (var entryPlan in plan.Entries)
+            {
+                ct.ThrowIfCancellationRequested();
+
+                if (entryPlan.IsDirectory)
+                {
+                    if (File.Exists(entryPlan.FullPath))
+                    {
+                        if (conflictMode == "skip")
+                        {
+                            outcome.SkippedFiles++;
+                            outcome.ConflictCount++;
+                            continue;
+                        }
+
+                        throw new AgentToolException(
+                            $"По пути папки существует файл: {GetDisplayPath(entryPlan.FullPath)}");
+                    }
+
+                    if (!dryRun)
+                        Directory.CreateDirectory(entryPlan.FullPath);
+                    continue;
+                }
+
+                var target = entryPlan.FullPath;
+                var isConflict = File.Exists(target) || Directory.Exists(target) || plannedTargets.Contains(target);
+                if (isConflict)
+                {
+                    outcome.ConflictCount++;
+                    if (conflictMode == "skip")
+                    {
+                        outcome.SkippedFiles++;
+                        plannedTargets.Add(target);
+                        continue;
+                    }
+
+                    if (conflictMode == "rename")
+                    {
+                        target = GetUniqueBatchTargetPath(target, plannedTargets);
+                        outcome.RenamedFiles++;
+                    }
+                    else if (conflictMode == "overwrite")
+                    {
+                        if (Directory.Exists(target))
+                        {
+                            throw new AgentToolException(
+                                $"По пути файла находится папка: {GetDisplayPath(target)}");
+                        }
+                    }
+                    else
+                    {
+                        throw new AgentToolException(
+                            $"Конфликт имён: {GetDisplayPath(target)} уже существует (conflict=error).");
+                    }
+                }
+
+                if (!dryRun)
+                {
+                    var directory = Path.GetDirectoryName(target);
+                    if (!string.IsNullOrEmpty(directory))
+                        Directory.CreateDirectory(directory);
+
+                    using var input = archive!.OpenEntryStream(entryPlan.EntryIndex, entryPlan.EntryName);
+                    var mode = isConflict && conflictMode == "overwrite" ? FileMode.Create : FileMode.CreateNew;
+                    using var output = new FileStream(target, mode, FileAccess.Write, FileShare.None);
+                    CopyStreamWithCancellation(input, output, ct);
+                }
+
+                plannedTargets.Add(target);
+                outcome.ProcessedFiles++;
+            }
+        }
+        finally
+        {
+            archive?.Dispose();
+        }
+    }
+
+    private static string GetUniqueBatchTargetPath(string fullPath, HashSet<string> plannedTargets)
+    {
+        var directory = Path.GetDirectoryName(fullPath) ?? "";
+        var name = Path.GetFileNameWithoutExtension(fullPath);
+        var extension = Path.GetExtension(fullPath);
+        for (var i = 1; i <= 10000; i++)
+        {
+            var candidate = Path.Combine(directory, $"{name} ({i}){extension}");
+            if (!File.Exists(candidate)
+                && !Directory.Exists(candidate)
+                && !plannedTargets.Contains(candidate))
+            {
+                return candidate;
+            }
+        }
+
+        throw new AgentToolException($"Не удалось подобрать уникальное имя для {fullPath}.");
+    }
+
+    private static void CopyStreamWithCancellation(Stream input, Stream output, CancellationToken ct)
+    {
+        var buffer = new byte[81920];
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            var read = input.Read(buffer, 0, buffer.Length);
+            if (read <= 0) break;
+            output.Write(buffer, 0, read);
+        }
+    }
+
+    private string FormatBatchExtractResult(
+        IReadOnlyList<BatchArchiveOutcome> outcomes,
+        string destinationRoot,
+        bool flatten,
+        bool stripSingleRoot,
+        string conflictMode,
+        bool dryRun,
+        long totalBytes)
+    {
+        var successCount = outcomes.Count(outcome => outcome.Error is null);
+        var errorCount = outcomes.Count - successCount;
+        var processed = outcomes.Sum(outcome => outcome.ProcessedFiles);
+        var skipped = outcomes.Sum(outcome => outcome.SkippedFiles);
+        var renamed = outcomes.Sum(outcome => outcome.RenamedFiles);
+        var conflicts = outcomes.Sum(outcome => outcome.ConflictCount);
+
+        var builder = new StringBuilder();
+        if (dryRun)
+            builder.AppendLine("Режим dry_run: изменения не вносились, показан только план.");
+        builder.AppendLine($"Обработано архивов: {outcomes.Count} (успешно: {successCount}, ошибок: {errorCount})");
+        builder.AppendLine(dryRun
+            ? $"Файлов (план): {processed}, пропущено: {skipped}, переименовано: {renamed}, конфликтов: {conflicts}"
+            : $"Файлов распаковано: {processed}, пропущено: {skipped}, переименовано: {renamed}, конфликтов: {conflicts}");
+        builder.AppendLine($"Назначение: {GetDisplayPath(destinationRoot)}");
+        builder.AppendLine(
+            $"Флаги: flatten={(flatten ? "true" : "false")}, " +
+            $"strip_single_root={(stripSingleRoot ? "true" : "false")}, conflict={conflictMode}");
+        builder.AppendLine($"Общий размер файлов: {FormatByteSize(totalBytes)}");
+        builder.AppendLine("По архивам:");
+
+        foreach (var outcome in outcomes)
+        {
+            var name = GetDisplayPath(outcome.ArchivePath);
+            if (outcome.Error is not null)
+            {
+                builder.AppendLine($"✕ {name} — ошибка: {outcome.Error}");
+                continue;
+            }
+
+            var details = new StringBuilder();
+            details.Append(dryRun ? "к плану: " : "распаковано: ").Append(outcome.ProcessedFiles);
+            if (outcome.SkippedFiles > 0)
+                details.Append(", пропущено: ").Append(outcome.SkippedFiles);
+            if (outcome.RenamedFiles > 0)
+                details.Append(", переименовано: ").Append(outcome.RenamedFiles);
+            if (outcome.ConflictCount > 0)
+                details.Append(", конфликтов: ").Append(outcome.ConflictCount);
+            details.Append(", файлов в архиве: ").Append(outcome.FileCount);
+            if (outcome.StrippedRoot is not null)
+            {
+                details.Append($", срезана корневая папка «{outcome.StrippedRoot}»");
+            }
+            else
+            {
+                if (outcome.RootFolders.Count > 0)
+                {
+                    details.Append(", корневые папки: ")
+                        .Append(string.Join(", ", outcome.RootFolders.Take(5)));
+                    if (outcome.RootFolders.Count > 5)
+                        details.Append($" и ещё {outcome.RootFolders.Count - 5}");
+                }
+                if (outcome.RootFileCount > 0)
+                    details.Append(", файлов в корне: ").Append(outcome.RootFileCount);
+            }
+            builder.AppendLine($"• {name} — {details}");
+        }
+
+        return builder.ToString().TrimEnd();
     }
 
     private string ExecuteCreateArchive(AgentPreparedCall prepared, CancellationToken ct)
@@ -2504,13 +4320,14 @@ public sealed partial class AgentToolExecutor
         var extension = Path.GetExtension(path);
         if (string.IsNullOrWhiteSpace(extension)) return "Файл";
         if (extension.Equals(".zip", StringComparison.OrdinalIgnoreCase)) return "Архив ZIP";
+        if (extension.Equals(".7z", StringComparison.OrdinalIgnoreCase)) return "Архив 7Z";
         return $"Файл ({extension.TrimStart('.').ToUpperInvariant()})";
     }
 
-    private static void EnsureZipExtension(string path)
+    private static void EnsureSupportedArchiveExtension(string path)
     {
-        if (!path.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
-            throw new AgentToolException("Поддерживаются только .zip архивы.");
+        if (!OpenedArchive.IsSupportedArchiveExtension(path))
+            throw new AgentToolException("Поддерживаются только .zip и .7z архивы.");
     }
 
     private static bool LooksLikeImageFile(string path)
@@ -2567,6 +4384,26 @@ public sealed partial class AgentToolExecutor
         }
 
         return result;
+    }
+
+    private static bool TryGetArchiveEntrySegments(string entryName, out string[] segments)
+    {
+        segments = Array.Empty<string>();
+        if (string.IsNullOrWhiteSpace(entryName)) return false;
+
+        var normalized = entryName.Replace('\\', '/');
+        if (normalized.StartsWith('/') || Path.IsPathRooted(normalized)) return false;
+        if (normalized.Length >= 2 && normalized[1] == ':') return false;
+
+        var parts = normalized
+            .Split('/', StringSplitOptions.RemoveEmptyEntries)
+            .Where(segment => segment != ".")
+            .ToArray();
+        if (parts.Length == 0) return false;
+        if (parts.Any(segment => segment == "..")) return false;
+
+        segments = parts;
+        return true;
     }
 
     private static bool TryResolveArchiveEntryTarget(string destinationRoot, string entryName, out string fullPath)

@@ -6,9 +6,14 @@ namespace Yuri.Models.Settings;
 
 public class AgentSettings
 {
-    public const int CurrentPolicyVersion = 3;
+    public const int CurrentPolicyVersion = 4;
+    public const int MinToolStepsPerResponse = 5;
+    public const int MaxToolStepsPerResponseLimit = 200;
+    public const int DefaultToolStepsPerResponse = 20;
 
     public int PolicyVersion { get; set; } = 1;
+
+    public int MaxToolStepsPerResponse { get; set; } = DefaultToolStepsPerResponse;
 
     public AgentConfirmationMode DefaultConfirmationMode { get; set; } = AgentConfirmationMode.Manual;
 
@@ -44,6 +49,7 @@ public class AgentSettings
         return new AgentSettings
         {
             PolicyVersion = PolicyVersion,
+            MaxToolStepsPerResponse = MaxToolStepsPerResponse,
             DefaultConfirmationMode = DefaultConfirmationMode,
             ManualAutoApproveTools = ManualAutoApproveTools.ToList(),
             AutopilotConfirmTools = AutopilotConfirmTools.ToList(),

@@ -37,8 +37,13 @@ public static class AgentToolNames
     public const string CreateDirectory = "create_directory";
     public const string CopyFile = "copy_file";
     public const string MoveFile = "move_file";
+    public const string BatchCreateDirectories = "batch_create_directories";
+    public const string BatchCopyFiles = "batch_copy_files";
+    public const string BatchMoveFiles = "batch_move_files";
+    public const string BatchDeleteFiles = "batch_delete_files";
     public const string ListArchive = "list_archive";
     public const string ExtractArchive = "extract_archive";
+    public const string BatchExtractArchive = "batch_extract_archive";
     public const string CreateArchive = "create_archive";
     public const string ReadImage = "read_image";
     public const string FindFiles = "find_files";
@@ -61,8 +66,13 @@ public static class AgentToolNames
         CreateDirectory,
         CopyFile,
         MoveFile,
+        BatchCreateDirectories,
+        BatchCopyFiles,
+        BatchMoveFiles,
+        BatchDeleteFiles,
         ListArchive,
         ExtractArchive,
+        BatchExtractArchive,
         CreateArchive,
         ReadImage,
         FindFiles,
