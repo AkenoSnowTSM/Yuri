@@ -18,6 +18,8 @@ public static class AttachmentService
 {
     public const long MaxImageBytes = 20 * 1024 * 1024;
     public const long MaxTextBytes = 2 * 1024 * 1024;
+    public const long MaxMentionTextBytes = 64 * 1024;
+    public const long MaxMentionTotalTextBytes = 128 * 1024;
     public const int MaxAttachments = 10;
 
     private static readonly Dictionary<string, string> ImageMimeTypes = new(StringComparer.OrdinalIgnoreCase)
@@ -178,24 +180,17 @@ public static class AttachmentService
 
     public static string BuildUserText(Message message)
     {
-        if (message.Attachments.Count == 0) return message.Content;
-
-        var textAttachments = message.Attachments.Where(attachment => !attachment.IsImage).ToList();
-        if (textAttachments.Count == 0) return message.Content;
+        if (message.Attachments.Count == 0 && message.References.Count == 0) return message.Content;
 
         var builder = new StringBuilder(message.Content);
+        var textAttachments = message.Attachments.Where(attachment => !attachment.IsImage).ToList();
         foreach (var attachment in textAttachments)
         {
             var content = attachment.GetText();
             var fence = BuildFence(content);
             var language = GetLanguage(attachment.FileName);
 
-            if (builder.Length > 0)
-            {
-                if (builder[^1] != '\n') builder.Append('\n');
-                builder.Append('\n');
-            }
-
+            AppendBlockSeparator(builder);
             builder.Append(Loc.F("attachment.user_text_prefix", attachment.FileName));
             builder.Append(fence).Append(language).Append('\n');
             builder.Append(content);
@@ -203,6 +198,7 @@ public static class AttachmentService
             builder.Append(fence);
         }
 
+        AppendReferenceContext(builder, message);
         return builder.ToString();
     }
 
@@ -212,7 +208,135 @@ public static class AttachmentService
         foreach (var attachment in message.Attachments)
             length += EstimateAttachmentLength(attachment);
 
+        length += EstimateReferencesLength(message);
         return length;
+    }
+
+    public static int EstimateReferencesLength(Message message)
+    {
+        if (message.References.Count == 0) return 0;
+
+        var length = 0;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var reference in message.References)
+        {
+            if (string.IsNullOrWhiteSpace(reference.Path)) continue;
+            if (!string.IsNullOrWhiteSpace(reference.Mention)
+                && !message.Content.Contains(reference.Mention, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            var path = reference.Path.Trim();
+            if (!seen.Add(path)) continue;
+
+            length += path.Length + 80;
+            try
+            {
+                var info = new FileInfo(path);
+                if (info.Exists && info.Length > 0 && info.Length <= MaxMentionTextBytes)
+                    length += (int)info.Length;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+            {
+                // Only path metadata is counted when file information is unavailable.
+            }
+        }
+
+        return length;
+    }
+
+    private static void AppendReferenceContext(StringBuilder builder, Message message)
+    {
+        if (message.References.Count == 0) return;
+
+        var entries = new List<(MessageReference Reference, string Path)>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var reference in message.References)
+        {
+            if (string.IsNullOrWhiteSpace(reference.Path)) continue;
+            if (!string.IsNullOrWhiteSpace(reference.Mention)
+                && !message.Content.Contains(reference.Mention, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            var path = reference.Path.Trim();
+            if (seen.Add(path))
+                entries.Add((reference, path));
+        }
+
+        if (entries.Count == 0) return;
+
+        AppendBlockSeparator(builder);
+        builder.Append(Loc.T("mention.context_header"));
+
+        long totalTextBytes = 0;
+        foreach (var (reference, path) in entries)
+        {
+            builder.Append('\n');
+            if (Directory.Exists(path))
+            {
+                builder.Append(Loc.F("mention.context_directory", path));
+                continue;
+            }
+
+            if (!File.Exists(path))
+            {
+                builder.Append(Loc.F("mention.context_missing", path));
+                continue;
+            }
+
+            FileInfo info;
+            try
+            {
+                info = new FileInfo(path);
+                builder.Append(Loc.F("mention.context_file", path, FormatFileSize(info.Length)));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+            {
+                builder.Append(Loc.F("mention.context_file", path, FormatFileSize(0)));
+                continue;
+            }
+
+            if (info.Length <= 0
+                || info.Length > MaxMentionTextBytes
+                || totalTextBytes >= MaxMentionTotalTextBytes)
+                continue;
+
+            try
+            {
+                var data = File.ReadAllBytes(path);
+                var content = Attachment.DecodeText(data);
+                if (content is null) continue;
+
+                totalTextBytes += data.Length;
+                var fence = BuildFence(content);
+                var language = GetLanguage(path);
+                builder.Append('\n');
+                builder.Append(Loc.F("mention.file_content_prefix", path));
+                builder.Append('\n').Append(fence).Append(language).Append('\n');
+                builder.Append(content);
+                if (content.Length > 0 && content[^1] != '\n') builder.Append('\n');
+                builder.Append(fence);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+            {
+                // File metadata is already included; content is optional.
+            }
+        }
+    }
+
+    private static void AppendBlockSeparator(StringBuilder builder)
+    {
+        if (builder.Length == 0) return;
+        if (builder[^1] != '\n') builder.Append('\n');
+        builder.Append('\n');
+    }
+
+    private static string FormatFileSize(long bytes)
+    {
+        if (bytes < 1024)
+            return Loc.F("attachment.size_b", bytes);
+        if (bytes < 1024 * 1024)
+            return Loc.F("attachment.size_kb", bytes / 1024.0);
+        return Loc.F("attachment.size_mb", bytes / (1024.0 * 1024.0));
     }
 
     public static int EstimateAttachmentLength(Attachment attachment)

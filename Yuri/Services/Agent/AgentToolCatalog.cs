@@ -2,6 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Yuri.Localization;
 using Yuri.Models;
 using Yuri.Models.Settings;
@@ -10,7 +13,7 @@ namespace Yuri.Services.Agent;
 
 public static class AgentToolCatalog
 {
-    public static IReadOnlyList<ChatToolDefinition> Definitions { get; } = new List<ChatToolDefinition>
+    private static readonly IReadOnlyList<ChatToolDefinition> BaseDefinitions = new List<ChatToolDefinition>
     {
         new(
             AgentToolNames.ListFiles,
@@ -416,6 +419,50 @@ public static class AgentToolCatalog
             """)
     };
 
+    public static IReadOnlyList<ChatToolDefinition> Definitions { get; } = BuildDefinitions();
+
+    private static IReadOnlyList<ChatToolDefinition> BuildDefinitions()
+    {
+        var result = new List<ChatToolDefinition>(BaseDefinitions.Count);
+        foreach (var definition in BaseDefinitions)
+        {
+            result.Add(definition with { ParametersSchema = AddDescriptionField(definition.ParametersSchema) });
+        }
+
+        return result;
+    }
+
+    private static string AddDescriptionField(string schema)
+    {
+        try
+        {
+            if (JsonNode.Parse(schema) is not JsonObject node) return schema;
+            if (node["properties"] is not JsonObject properties)
+            {
+                properties = new JsonObject();
+                node["properties"] = properties;
+            }
+
+            if (!properties.ContainsKey("description"))
+            {
+                properties["description"] = new JsonObject
+                {
+                    ["type"] = "string",
+                    ["description"] = "Необязательное краткое описание действия (2–5 слов) на языке пользователя для заголовка карточки инструмента, например «Проверка сетевых интерфейсов»."
+                };
+            }
+
+            return node.ToJsonString(new JsonSerializerOptions
+            {
+                Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+            });
+        }
+        catch (JsonException)
+        {
+            return schema;
+        }
+    }
+
     public static IReadOnlyList<ChatToolDefinition> GetDefinitionsForAgent()
     {
         return Definitions;
@@ -430,6 +477,7 @@ public static class AgentToolCatalog
         builder.AppendLine("- Перед изменением файла прочитай его и вноси минимальные точные правки.");
         builder.AppendLine("- Если инструмент вернул ошибку или пользователь отклонил действие, учти это и продолжи решение.");
         builder.AppendLine("- Не выдумывай содержимое файлов: проверяй его через read_file и search_text.");
+        builder.AppendLine("- В каждый вызов инструмента добавляй необязательное строковое поле description — краткое описание действия в 2–5 словах на языке пользователя (например, «Проверка сетевых интерфейсов»); оно показывается в заголовке карточки шага.");
         builder.AppendLine("- Для изображений используй read_image, для архивов — list_archive, extract_archive и create_archive (.zip и .7z поддерживаются для чтения и распаковки; create_archive создаёт .zip).");
         builder.AppendLine("- Для серии архивов (.zip и .7z) используй batch_extract_archive (один вызов на много архивов), а не вызывай extract_archive по одному.");
         builder.AppendLine("  В batch_extract_archive: flatten=true извлекает файлы плоско в destination; strip_single_root=true (по умолчанию при flatten=false) срезает единственную корневую папку архива; conflict задаёт поведение при совпадении имён (skip/overwrite/rename/error); dry_run=true только анализирует и показывает план.");

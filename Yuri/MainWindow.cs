@@ -25,7 +25,7 @@ using Yuri.Styles;
 
 namespace Yuri;
 
-public class MainWindow : Window
+public partial class MainWindow : Window
 {
     private const string WindowTitle = "Yuri AI";
     private const double WindowWidth = 900;
@@ -71,7 +71,7 @@ public class MainWindow : Window
         try
         {
             using var document = JsonDocument.Parse(string.IsNullOrWhiteSpace(arguments) ? "{}" : arguments);
-            arguments = SerializeCanonicalJson(document.RootElement);
+            arguments = SerializeCanonicalJson(document.RootElement, skipTopLevelDescription: true);
         }
         catch (JsonException)
         {
@@ -81,21 +81,67 @@ public class MainWindow : Window
         return call.Name + "\n" + arguments;
     }
 
-    private static string SerializeCanonicalJson(JsonElement element)
+    private static string SerializeCanonicalJson(JsonElement element, bool skipTopLevelDescription = false)
     {
         switch (element.ValueKind)
         {
             case JsonValueKind.Object:
                 var properties = element.EnumerateObject()
+                    .Where(property => !(skipTopLevelDescription && property.NameEquals("description")))
                     .OrderBy(property => property.Name, StringComparer.Ordinal)
                     .Select(property => JsonSerializer.Serialize(property.Name) + ":" +
                                         SerializeCanonicalJson(property.Value));
                 return "{" + string.Join(",", properties) + "}";
             case JsonValueKind.Array:
-                var items = element.EnumerateArray().Select(SerializeCanonicalJson);
+                var items = element.EnumerateArray().Select(item => SerializeCanonicalJson(item));
                 return "[" + string.Join(",", items) + "]";
             default:
                 return JsonSerializer.Serialize(element);
+        }
+    }
+
+    private static void AppendToolStepPanel(StackPanel blocksPanel, ToolStepPanel panel)
+    {
+        if (blocksPanel.Children.Count > 0)
+        {
+            var last = blocksPanel.Children[blocksPanel.Children.Count - 1];
+            if (last is ToolStepGroupPanel group
+                && string.Equals(group.ToolName, panel.Step.Name, StringComparison.OrdinalIgnoreCase))
+            {
+                group.AddStep(panel);
+                return;
+            }
+
+            if (last is ToolStepPanel previous
+                && string.Equals(previous.Step.Name, panel.Step.Name, StringComparison.OrdinalIgnoreCase))
+            {
+                blocksPanel.Children.RemoveAt(blocksPanel.Children.Count - 1);
+                var newGroup = new ToolStepGroupPanel(panel.Step.Name);
+                newGroup.AddStep(previous);
+                newGroup.AddStep(panel);
+                blocksPanel.Children.Add(newGroup);
+                return;
+            }
+        }
+
+        blocksPanel.Children.Add(panel);
+    }
+
+    private static IEnumerable<ToolStepPanel> GetToolStepPanels(StackPanel? blocksPanel)
+    {
+        if (blocksPanel is null) yield break;
+
+        foreach (var child in blocksPanel.Children)
+        {
+            if (child is ToolStepPanel panel)
+            {
+                yield return panel;
+            }
+            else if (child is ToolStepGroupPanel group)
+            {
+                foreach (var groupPanel in group.Steps)
+                    yield return groupPanel;
+            }
         }
     }
 
@@ -148,6 +194,19 @@ public class MainWindow : Window
     private Button _autopilotProfileButton = null!;
     private Button _chatContextChip = null!;
     private Popup _chatContextPopup = null!;
+    private Popup _mentionPopup = null!;
+    private StackPanel _mentionList = null!;
+    private readonly List<MentionSuggestion> _mentionSuggestions = new();
+    private readonly List<Button> _mentionSuggestionButtons = new();
+    private readonly List<MessageReference> _pendingReferences = new();
+    private List<MentionSuggestion>? _mentionAllEntries;
+    private string? _mentionCacheKey;
+    private int _mentionStart = -1;
+    private int _mentionEnd = -1;
+    private string _mentionQuery = "";
+    private int _mentionSelectedIndex = -1;
+    private bool _mentionSuppressRefresh;
+    private bool _mentionDismissed;
     private readonly List<MessageView> _messageViews = new();
     private readonly List<Attachment> _pendingAttachments = new();
     private MessageView? _editingView;
@@ -429,6 +488,10 @@ public class MainWindow : Window
         };
         Avalonia.Automation.AutomationProperties.SetAutomationId(_input, "Main.Input");
         _input.PastingFromClipboard += OnInputPastingFromClipboard;
+        _input.TextChanged += OnInputTextChanged;
+        _input.AddHandler(KeyDownEvent, OnInputKeyDown, RoutingStrategies.Tunnel);
+        _input.KeyUp += OnInputKeyUp;
+        _input.PointerReleased += OnInputPointerReleased;
 
         _attachButton = new Button
         {
@@ -592,6 +655,36 @@ public class MainWindow : Window
             PlacementTarget = _chatContextChip
         };
 
+        _mentionList = new StackPanel
+        {
+            Orientation = Orientation.Vertical,
+            Spacing = 2
+        };
+        var mentionScroll = new ScrollViewer
+        {
+            Content = _mentionList,
+            MaxHeight = 240,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+        };
+        var mentionBorder = new Border
+        {
+            Background = AppTheme.SurfaceElevated,
+            BorderBrush = AppTheme.BorderBrush,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(4),
+            Width = 420,
+            Child = mentionScroll
+        };
+        _mentionPopup = new Popup
+        {
+            Placement = PlacementMode.TopEdgeAlignedLeft,
+            IsLightDismissEnabled = true,
+            PlacementTarget = _input,
+            Child = mentionBorder
+        };
+
         var bottomRow = new Grid
         {
             ColumnDefinitions = new ColumnDefinitions("*,Auto"),
@@ -608,6 +701,7 @@ public class MainWindow : Window
         composer.Children.Add(inputRow);
         composer.Children.Add(bottomRow);
         composer.Children.Add(_chatContextPopup);
+        composer.Children.Add(_mentionPopup);
 
         UpdateComposerAgentUi();
         return composer;
@@ -1502,6 +1596,7 @@ public class MainWindow : Window
     {
         var text = _input.Text?.Trim() ?? "";
         var attachments = _pendingAttachments.ToList();
+        var references = CollectMessageReferences(text);
         if (string.IsNullOrEmpty(text) && attachments.Count == 0) return;
 
         if (attachments.Any(attachment => attachment.IsImage))
@@ -1515,14 +1610,16 @@ public class MainWindow : Window
         }
 
         var chat = _activeChat;
+        CloseMentionPopup();
         _input.Text = "";
         _pendingAttachments.Clear();
+        ClearPendingReferences();
         RefreshAttachmentPreview();
         HideNotice();
 
         UpdateChatTitleFromMessage(chat, text, attachments);
 
-        var userMessage = AddMessage(chat, MessageRole.User, text, attachments);
+        var userMessage = AddMessage(chat, MessageRole.User, text, attachments, references);
         _store.AddMessage(chat, userMessage);
         var userView = AppendBubble(userMessage);
         RefreshContextUsage();
@@ -1533,6 +1630,7 @@ public class MainWindow : Window
             userView,
             text,
             attachments,
+            references,
             restoreUserMessageOnVisionError: true);
     }
 
@@ -1542,6 +1640,7 @@ public class MainWindow : Window
         MessageView userView,
         string userText,
         IReadOnlyList<Attachment> userAttachments,
+        IReadOnlyList<MessageReference> userReferences,
         bool restoreUserMessageOnVisionError)
     {
         var cts = new CancellationTokenSource();
@@ -1586,7 +1685,7 @@ public class MainWindow : Window
                 if (ex is ChatTransportException { IsVisionUnsupported: true } visionEx)
                 {
                     if (restoreUserMessageOnVisionError)
-                        RestoreUserMessageAfterVisionError(chat, userMessage, userView, userText, userAttachments);
+                        RestoreUserMessageAfterVisionError(chat, userMessage, userView, userText, userAttachments, userReferences);
                     ShowNotice(visionEx.Message);
                 }
                 else
@@ -1618,7 +1717,8 @@ public class MainWindow : Window
         Message userMessage,
         MessageView userView,
         string text,
-        IReadOnlyList<Attachment> attachments)
+        IReadOnlyList<Attachment> attachments,
+        IReadOnlyList<MessageReference> references)
     {
         _messages.Children.Remove(userView.Bubble);
         _messageViews.Remove(userView);
@@ -1637,17 +1737,26 @@ public class MainWindow : Window
             }
             RefreshAttachmentPreview();
         }
+
+        if (_pendingReferences.Count == 0)
+        {
+            foreach (var reference in references)
+                _pendingReferences.Add(reference.Clone());
+        }
     }
 
     private Message AddMessage(
         ChatSession chat,
         MessageRole role,
         string content,
-        IReadOnlyList<Attachment>? attachments = null)
+        IReadOnlyList<Attachment>? attachments = null,
+        IReadOnlyList<MessageReference>? references = null)
     {
         var message = new Message { Role = role, Content = content };
         if (attachments is not null)
             message.Attachments.AddRange(attachments);
+        if (references is not null)
+            message.References.AddRange(references.Select(reference => reference.Clone()));
         chat.Messages.Add(message);
         return message;
     }
@@ -1990,7 +2099,7 @@ public class MainWindow : Window
 
             var panel = new ToolStepPanel(step);
             panel.SetRunning(Loc.F("main.tool.preparing", call.Name));
-            view.BlocksPanel.Children.Add(panel);
+            AppendToolStepPanel(view.BlocksPanel, panel);
             items.Add(new ReadOnlyToolBatchItem
             {
                 Call = call,
@@ -2133,7 +2242,7 @@ public class MainWindow : Window
 
         var panel = new ToolStepPanel(step);
         panel.SetRunning(Loc.F("main.tool.preparing", call.Name));
-        view.BlocksPanel.Children.Add(panel);
+        AppendToolStepPanel(view.BlocksPanel, panel);
         _scroll.ScrollToEnd();
 
         var stopwatch = Stopwatch.StartNew();
@@ -2216,8 +2325,7 @@ public class MainWindow : Window
             if (string.IsNullOrWhiteSpace(step.Summary))
                 step.Summary = Loc.T("main.tool.interrupted_summary");
 
-            var panel = view.BlocksPanel?.Children
-                .OfType<ToolStepPanel>()
+            var panel = GetToolStepPanels(view.BlocksPanel)
                 .FirstOrDefault(candidate => ReferenceEquals(candidate.Step, step));
             panel?.ApplyStep(step);
         }
@@ -2339,6 +2447,7 @@ public class MainWindow : Window
 
         CancelCurrentRequest();
         ClearPendingAttachments();
+        ClearPendingReferences();
         HideNotice();
         _chatContextPopup.IsOpen = false;
         _activeChat = chat;
@@ -2350,6 +2459,7 @@ public class MainWindow : Window
     {
         CancelCurrentRequest();
         ClearPendingAttachments();
+        ClearPendingReferences();
         HideNotice();
         _chatContextPopup.IsOpen = false;
 
@@ -2377,6 +2487,7 @@ public class MainWindow : Window
         {
             CancelCurrentRequest();
             ClearPendingAttachments();
+            ClearPendingReferences();
             HideNotice();
         }
 
@@ -2423,6 +2534,7 @@ public class MainWindow : Window
     private void ShowChat(ChatSession chat)
     {
         CancelActiveEdit();
+        CloseMentionPopup();
         _chatContextPopup.IsOpen = false;
         _messages.Children.Clear();
         _messageViews.Clear();
@@ -2611,7 +2723,7 @@ public class MainWindow : Window
 
                 var panel = new ToolStepPanel(step);
                 panel.ApplyStep(step);
-                blocksPanel.Children.Add(panel);
+                AppendToolStepPanel(blocksPanel, panel);
             }
         }
 
@@ -2909,6 +3021,7 @@ public class MainWindow : Window
             view,
             text,
             view.Message.Attachments.ToList(),
+            view.Message.References.ToList(),
             restoreUserMessageOnVisionError: false);
     }
 
@@ -2956,6 +3069,7 @@ public class MainWindow : Window
         _chats.Insert(0, branch);
         _activeChat = branch;
         ClearPendingAttachments();
+        ClearPendingReferences();
         HideNotice();
         RefreshHistoryPanel();
         ShowChat(branch);

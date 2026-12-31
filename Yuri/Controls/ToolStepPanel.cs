@@ -26,7 +26,7 @@ public sealed class ToolStepPanel : StackPanel
     private const string ExpandedGlyph = "▾";
 
     private readonly Button _headerButton;
-    private readonly StackPanel _headerContent;
+    private readonly Grid _headerContent;
     private readonly TextBlock _headerText;
     private readonly StackPanel _badgePanel;
     private readonly Border _bodyContainer;
@@ -50,7 +50,9 @@ public sealed class ToolStepPanel : StackPanel
             FontSize = 12,
             FontWeight = FontWeight.SemiBold,
             VerticalAlignment = VerticalAlignment.Center,
-            TextWrapping = TextWrapping.Wrap
+            TextWrapping = TextWrapping.NoWrap,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            HorizontalAlignment = HorizontalAlignment.Stretch
         };
 
         _badgePanel = new StackPanel
@@ -60,11 +62,13 @@ public sealed class ToolStepPanel : StackPanel
             VerticalAlignment = VerticalAlignment.Center
         };
 
-        _headerContent = new StackPanel
+        _headerContent = new Grid
         {
-            Orientation = Orientation.Horizontal,
-            Spacing = 6
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            ColumnSpacing = 6
         };
+        Grid.SetColumn(_headerText, 0);
+        Grid.SetColumn(_badgePanel, 1);
         _headerContent.Children.Add(_headerText);
         _headerContent.Children.Add(_badgePanel);
 
@@ -75,8 +79,8 @@ public sealed class ToolStepPanel : StackPanel
             BorderBrush = Brushes.Transparent,
             BorderThickness = new Thickness(0),
             Padding = new Thickness(6, 2),
-            HorizontalAlignment = HorizontalAlignment.Left,
-            HorizontalContentAlignment = HorizontalAlignment.Left,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
             Cursor = new Cursor(StandardCursorType.Hand)
         };
         AutomationProperties.SetAutomationId(_headerButton, "ToolStep.Header");
@@ -126,12 +130,17 @@ public sealed class ToolStepPanel : StackPanel
 
     public bool HasPendingConfirmation => _confirmationTcs is not null;
 
+    public event Action? ConfirmationShown;
+
+    public event Action<ToolStepPanel>? StateChanged;
+
     public void SetRunning(string runningText)
     {
         _step.Status = AgentToolStatus.Running;
         _step.Summary = runningText;
         IsVisible = true;
         UpdateHeader();
+        StateChanged?.Invoke(this);
     }
 
     public void ApplyStep(AgentToolStep step)
@@ -142,6 +151,7 @@ public sealed class ToolStepPanel : StackPanel
         UpdateHeader();
         if (IsExpanded)
             RebuildBody();
+        StateChanged?.Invoke(this);
     }
 
     public void Toggle()
@@ -282,6 +292,7 @@ public sealed class ToolStepPanel : StackPanel
 
         var cardIndex = Children.IndexOf(_bodyContainer);
         Children.Insert(Math.Max(0, cardIndex), _confirmationCard);
+        ConfirmationShown?.Invoke();
 
         _confirmationRegistration = ct.Register(() =>
         {
@@ -522,8 +533,9 @@ public sealed class ToolStepPanel : StackPanel
             _ => ""
         };
 
-        var title = string.IsNullOrWhiteSpace(_step.Summary) ? _step.Name : _step.Summary;
+        var title = ToolStepFormatting.GetStepTitle(_step);
         _headerText.Text = $"{glyph} {prefix}{title}";
+        ToolTip.SetTip(_headerButton, title);
 
         _badgePanel.Children.Clear();
         if (_step.Status == AgentToolStatus.Completed)

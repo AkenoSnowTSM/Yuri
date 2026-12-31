@@ -15,5 +15,23 @@ public class Message
     public string Reasoning { get; set; } = "";
     public long? ReasoningDurationMs { get; set; }
     public List<Attachment> Attachments { get; } = new();
+    public List<MessageReference> References { get; } = new();
     public List<AgentToolStep> ToolSteps { get; } = new();
+}
+
+public sealed class MessageReference
+{
+    public string Path { get; set; } = "";
+    public bool IsDirectory { get; set; }
+    public string Mention { get; set; } = "";
+
+    public MessageReference Clone()
+    {
+        return new MessageReference
+        {
+            Path = Path,
+            IsDirectory = IsDirectory,
+            Mention = Mention
+        };
+    }
 }

@@ -54,6 +54,8 @@ public static class ContextUsageEstimator
 
                 foreach (var attachment in message.Attachments)
                     attachmentChars += AttachmentService.EstimateAttachmentLength(attachment);
+
+                attachmentChars += AttachmentService.EstimateReferencesLength(message);
             }
         }
 

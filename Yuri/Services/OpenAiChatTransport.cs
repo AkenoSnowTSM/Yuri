@@ -481,6 +481,7 @@ public sealed class OpenAiChatTransport : IChatTransport
         var filtered = history
             .Where(message => !string.IsNullOrWhiteSpace(message.Content)
                               || message.Attachments.Count > 0
+                              || message.References.Count > 0
                               || message.ToolSteps.Count > 0)
             .ToList();
 

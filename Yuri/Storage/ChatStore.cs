@@ -138,6 +138,9 @@ public sealed class ChatStore : IDisposable
                 Reasoning = message.Reasoning,
                 ReasoningDurationMs = message.ReasoningDurationMs,
                 Attachments = new List<AttachmentFileDto>(),
+                References = message.References.Count > 0
+                    ? message.References.Select(reference => reference.Clone()).ToList()
+                    : null,
                 ToolSteps = message.ToolSteps.Count > 0
                     ? message.ToolSteps.Select(step => step.Clone()).ToList()
                     : null
@@ -341,6 +344,9 @@ public sealed class ChatStore : IDisposable
                 });
             }
 
+            foreach (var reference in source.References)
+                copy.References.Add(reference.Clone());
+
             foreach (var step in source.ToolSteps)
                 copy.ToolSteps.Add(step.Clone());
 
@@ -411,6 +417,12 @@ public sealed class ChatStore : IDisposable
                     Reasoning = messageDto.Reasoning ?? "",
                     ReasoningDurationMs = messageDto.ReasoningDurationMs
                 };
+
+                foreach (var reference in messageDto.References ?? new List<MessageReference>())
+                {
+                    if (string.IsNullOrWhiteSpace(reference.Path)) continue;
+                    message.References.Add(reference.Clone());
+                }
 
                 foreach (var step in messageDto.ToolSteps ?? new List<AgentToolStep>())
                     message.ToolSteps.Add(step);
@@ -772,6 +784,7 @@ internal sealed class MessageFileDto
     public string Reasoning { get; set; } = "";
     public long? ReasoningDurationMs { get; set; }
     public List<AttachmentFileDto>? Attachments { get; set; } = new();
+    public List<MessageReference>? References { get; set; } = new();
     public List<AgentToolStep>? ToolSteps { get; set; } = new();
 }
 
