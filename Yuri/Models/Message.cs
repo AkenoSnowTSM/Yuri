@@ -18,6 +18,8 @@ public class Message
     public List<Attachment> Attachments { get; } = new();
     public List<MessageReference> References { get; } = new();
     public List<AgentToolStep> ToolSteps { get; } = new();
+    public int ApiRequests { get; set; }
+    public decimal? CostRub { get; set; }
 }
 
 public sealed class ReasoningSegment

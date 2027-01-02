@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
@@ -67,6 +68,8 @@ public sealed class OpenAiChatTransport : IChatTransport
         requestMessage.Headers.Authorization = new AuthenticationHeaderValue("Bearer", settings.ApiKey.Trim());
         requestMessage.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
 
+        request.OnRequestStarting?.Invoke();
+
         using var response = await Http.SendAsync(requestMessage, HttpCompletionOption.ResponseHeadersRead, ct)
             .ConfigureAwait(false);
 
@@ -89,9 +92,15 @@ public sealed class OpenAiChatTransport : IChatTransport
             throw new ChatTransportException(BuildErrorMessage(statusCode, errorBody), statusCode);
         }
 
+        string? generationId = null;
+        if (response.Headers.TryGetValues("X-Generation-Id", out var generationIdValues))
+            generationId = generationIdValues.FirstOrDefault();
+
         await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
         using var reader = new StreamReader(stream, Encoding.UTF8);
         var toolAccumulators = new SortedDictionary<int, ToolCallAccumulator>();
+        string? responseId = null;
+        decimal? streamCostRub = null;
 
         while (true)
         {
@@ -106,17 +115,22 @@ public sealed class OpenAiChatTransport : IChatTransport
             if (data.Length == 0) continue;
             if (data == "[DONE]") break;
 
-            var delta = TryExtractDelta(data);
-            if (delta.ToolCalls is not null)
+            var chunk = TryParseChunk(data);
+            if (!string.IsNullOrWhiteSpace(chunk.Id))
+                responseId = chunk.Id;
+            if (chunk.CostRub is decimal chunkCost)
+                streamCostRub = chunkCost;
+
+            if (chunk.ToolCalls is not null)
             {
-                foreach (var toolDelta in delta.ToolCalls)
+                foreach (var toolDelta in chunk.ToolCalls)
                     AccumulateToolCall(toolAccumulators, toolDelta);
             }
 
-            if (!string.IsNullOrEmpty(delta.Reasoning))
-                yield return ChatStreamChunk.FromReasoning(delta.Reasoning);
-            if (!string.IsNullOrEmpty(delta.Content))
-                yield return ChatStreamChunk.FromContent(delta.Content);
+            if (!string.IsNullOrEmpty(chunk.Reasoning))
+                yield return ChatStreamChunk.FromReasoning(chunk.Reasoning);
+            if (!string.IsNullOrEmpty(chunk.Content))
+                yield return ChatStreamChunk.FromContent(chunk.Content);
         }
 
         foreach (var (index, accumulator) in toolAccumulators)
@@ -133,6 +147,17 @@ public sealed class OpenAiChatTransport : IChatTransport
 
             yield return ChatStreamChunk.FromToolCall(new ChatToolCall(id, accumulator.Name, arguments));
         }
+
+        var costRub = streamCostRub;
+        if (costRub is null)
+        {
+            var lookupId = string.IsNullOrWhiteSpace(generationId) ? responseId : generationId;
+            if (!string.IsNullOrWhiteSpace(lookupId))
+                costRub = await TryFetchGenerationCostAsync(settings, lookupId!, ct).ConfigureAwait(false);
+        }
+
+        if (costRub is not null)
+            yield return ChatStreamChunk.FromUsage(new ChatUsage(costRub));
     }
 
     private static void AccumulateToolCall(
@@ -549,24 +574,38 @@ public sealed class OpenAiChatTransport : IChatTransport
 
     private readonly record struct ToolCallDelta(int Index, string? Id, string? Name, string? Arguments);
 
-    private readonly record struct DeltaInfo(
+    private readonly record struct ChunkInfo(
         string? Content,
         string? Reasoning,
-        IReadOnlyList<ToolCallDelta>? ToolCalls);
+        IReadOnlyList<ToolCallDelta>? ToolCalls,
+        string? Id,
+        decimal? CostRub);
 
-    private static DeltaInfo TryExtractDelta(string data)
+    private static ChunkInfo TryParseChunk(string data)
     {
         try
         {
             using var document = JsonDocument.Parse(data);
-            if (!document.RootElement.TryGetProperty("choices", out var choices))
-                return default;
-            if (choices.ValueKind != JsonValueKind.Array || choices.GetArrayLength() == 0)
-                return default;
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return default;
+
+            var id = TryGetString(root, "id");
+            var costRub = TryExtractUsageCost(root);
+
+            if (!root.TryGetProperty("choices", out var choices)
+                || choices.ValueKind != JsonValueKind.Array
+                || choices.GetArrayLength() == 0)
+            {
+                return new ChunkInfo(null, null, null, id, costRub);
+            }
 
             var first = choices[0];
-            if (!first.TryGetProperty("delta", out var delta) || delta.ValueKind != JsonValueKind.Object)
-                return default;
+            if (first.ValueKind != JsonValueKind.Object
+                || !first.TryGetProperty("delta", out var delta)
+                || delta.ValueKind != JsonValueKind.Object)
+            {
+                return new ChunkInfo(null, null, null, id, costRub);
+            }
 
             var content = TryGetString(delta, "content");
 
@@ -577,11 +616,78 @@ public sealed class OpenAiChatTransport : IChatTransport
                 reasoning = TryExtractReasoningDetails(delta);
 
             var toolCalls = TryExtractToolCallDeltas(delta);
-            return new DeltaInfo(content, reasoning, toolCalls);
+            return new ChunkInfo(content, reasoning, toolCalls, id, costRub);
         }
         catch (JsonException)
         {
             return default;
+        }
+    }
+
+    private static decimal? TryExtractUsageCost(JsonElement root)
+    {
+        if (!root.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Object)
+            return null;
+
+        return TryReadDecimal(usage, "cost") ?? TryReadDecimal(usage, "total_cost");
+    }
+
+    private static decimal? TryReadDecimal(JsonElement element, string propertyName)
+    {
+        if (!element.TryGetProperty(propertyName, out var value)) return null;
+        if (value.ValueKind == JsonValueKind.Number && value.TryGetDecimal(out var number))
+            return number;
+        if (value.ValueKind == JsonValueKind.String
+            && decimal.TryParse(value.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed))
+            return parsed;
+        return null;
+    }
+
+    private static async Task<decimal?> TryFetchGenerationCostAsync(
+        LlmSettings settings,
+        string generationId,
+        CancellationToken ct)
+    {
+        var normalized = (settings.BaseUrl ?? LlmSettings.DefaultBaseUrl).Trim().TrimEnd('/');
+        var url = normalized + "/generation?id=" + Uri.EscapeDataString(generationId);
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return null;
+
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", settings.ApiKey.Trim());
+
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(10));
+
+            using var response = await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token)
+                .ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode) return null;
+
+            var json = await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
+            using var document = JsonDocument.Parse(json);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return null;
+
+            if (root.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Object)
+            {
+                var nested = TryReadDecimal(data, "total_cost");
+                if (nested is not null) return nested;
+            }
+
+            return TryReadDecimal(root, "total_cost");
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is HttpRequestException
+                                   or TaskCanceledException
+                                   or OperationCanceledException
+                                   or JsonException
+                                   or IOException)
+        {
+            return null;
         }
     }
 

@@ -8,6 +8,14 @@ namespace Yuri.Services;
 
 public class EchoTransport : IChatTransport
 {
+    public IAsyncEnumerable<ChatStreamChunk> SendAgentAsync(
+        ChatRequest request,
+        CancellationToken ct = default)
+    {
+        request.OnRequestStarting?.Invoke();
+        return SendAsync(request.History, ct);
+    }
+
     public async IAsyncEnumerable<ChatStreamChunk> SendAsync(
         IReadOnlyList<Message> history,
         [EnumeratorCancellation] CancellationToken ct = default)

@@ -57,6 +57,30 @@ public static class Loc
         return string.Format(CultureInfo.InvariantCulture, T(key), args);
     }
 
+    /// <summary>
+    /// Возвращает строку с числом в правильной форме: ключи <c>{baseKey}.one/.few/.many</c>
+    /// (для английского — <c>.one/.other</c>).
+    /// </summary>
+    public static string Plural(string baseKey, int count)
+    {
+        var suffix = CurrentCode == RussianCode ? RussianPluralSuffix(count) : (count == 1 ? "one" : "other");
+        return F($"{baseKey}.{suffix}", count);
+    }
+
+    private static string RussianPluralSuffix(int count)
+    {
+        var absolute = count < 0 ? -count : count;
+        var mod100 = absolute % 100;
+        if (mod100 is >= 11 and <= 19) return "many";
+
+        return (absolute % 10) switch
+        {
+            1 => "one",
+            2 or 3 or 4 => "few",
+            _ => "many"
+        };
+    }
+
     private static Dictionary<string, string> Load(string code)
     {
         var assembly = Assembly.GetExecutingAssembly();

@@ -10,6 +10,7 @@ using Avalonia.Platform.Storage;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
 using System.Diagnostics;
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using Yuri.Controls;
@@ -167,6 +168,7 @@ public partial class MainWindow : Window
     private readonly IChatTransport _transport;
     private readonly ChatStore _store;
     private readonly SettingsStore _settingsStore;
+    private readonly CurrencyRateService _currency = new();
     private readonly FileSnapshotStore _fileSnapshots = new();
     private readonly FileChangeTracker _fileChangeTracker;
     private AppSettings _settings;
@@ -248,6 +250,8 @@ public partial class MainWindow : Window
         if (SkillService.EnsureDefaultSkills(_settings.Agent))
             SaveSettingsQuietly();
         _transport = transport ?? new OpenAiChatTransport(() => _settings.Llm);
+        _currency.RatesChanged += OnCurrencyRatesChanged;
+        _currency.RefreshIfStale();
 
         LoadChats();
 
@@ -526,7 +530,9 @@ public partial class MainWindow : Window
         _settings = window.Settings;
         RefreshModelCombo();
         UpdateComposerAgentUi();
+        _currency.RefreshIfStale();
         RefreshContextUsage();
+        RefreshAllMessageStats();
         RefreshRightSidebar();
 
         if (!string.Equals(_settings.Language, Loc.CurrentCode, StringComparison.OrdinalIgnoreCase))
@@ -2158,8 +2164,18 @@ public partial class MainWindow : Window
     {
         try
         {
-            await foreach (var chunk in _transport.SendAsync(chat.Messages, ct))
+            var request = new ChatRequest(
+                chat.Messages,
+                OnRequestStarting: () => RecordApiRequest(chat, assistantMessage, view));
+
+            await foreach (var chunk in _transport.SendAgentAsync(request, ct))
             {
+                if (chunk.Usage is ChatUsage usage)
+                {
+                    RecordCost(chat, assistantMessage, view, usage.CostRub);
+                    continue;
+                }
+
                 if (!string.IsNullOrEmpty(chunk.Reasoning))
                 {
                     assistantMessage.Reasoning += chunk.Reasoning;
@@ -2230,7 +2246,12 @@ public partial class MainWindow : Window
         while (true)
         {
             ct.ThrowIfCancellationRequested();
-            var request = new ChatRequest(chat.Messages, tools, systemPromptSuffix, systemReminder);
+            var request = new ChatRequest(
+                chat.Messages,
+                tools,
+                systemPromptSuffix,
+                systemReminder,
+                OnRequestStarting: () => RecordApiRequest(chat, assistantMessage, view));
             systemReminder = null;
             var pendingCalls = new List<ChatToolCall>();
             var roundText = new StringBuilder();
@@ -2242,6 +2263,12 @@ public partial class MainWindow : Window
 
             await foreach (var chunk in _transport.SendAgentAsync(request, ct))
             {
+                if (chunk.Usage is ChatUsage usage)
+                {
+                    RecordCost(chat, assistantMessage, view, usage.CostRub);
+                    continue;
+                }
+
                 if (!string.IsNullOrEmpty(chunk.Reasoning))
                 {
                     if (roundReasoning is null)
@@ -3200,7 +3227,118 @@ public partial class MainWindow : Window
     private void RefreshContextUsage()
     {
         if (_contextUsage is null || _activeChat is null) return;
-        _contextUsage.Update(ContextUsageEstimator.Estimate(_activeChat, _settings.Llm.GetActiveProfile()));
+        var chat = _activeChat;
+        var currency = CurrentCurrency;
+        var totalCost = chat.TotalCostRub;
+        var costText = totalCost is decimal cost ? FormatCost(cost) : null;
+        var costBaseRubText = totalCost is not null && currency != CurrencyCode.Rub
+            ? FormatCostRub(totalCost.Value)
+            : null;
+
+        _contextUsage.Update(
+            ContextUsageEstimator.Estimate(chat, _settings.Llm.GetActiveProfile()),
+            chat.TotalApiRequests,
+            costText,
+            costBaseRubText,
+            costText is not null ? BuildRateNote(currency) : null);
+    }
+
+    private CurrencyCode CurrentCurrency => CurrencySettings.ToCode(_settings.Currency);
+
+    private string FormatCost(decimal costRub)
+    {
+        return CurrencyFormatter.Format(costRub, CurrentCurrency, _currency.Rates);
+    }
+
+    private string FormatCostRub(decimal costRub)
+    {
+        return CurrencyFormatter.Format(costRub, CurrencyCode.Rub, _currency.Rates);
+    }
+
+    private string? BuildRateNote(CurrencyCode currency)
+    {
+        if (currency == CurrencyCode.Rub) return null;
+
+        var rates = _currency.Rates;
+        var rate = currency == CurrencyCode.Usd ? rates.RubPerUsd : rates.RubPerEur;
+        var symbol = currency == CurrencyCode.Usd ? "$" : "€";
+        return $"1 {symbol} = {rate.ToString("0.##", CultureInfo.InvariantCulture)} ₽";
+    }
+
+    private void OnCurrencyRatesChanged()
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            RefreshContextUsage();
+            RefreshAllMessageStats();
+        });
+    }
+
+    private void RefreshAllMessageStats()
+    {
+        foreach (var view in _messageViews)
+            UpdateMessageStats(view);
+    }
+
+    private void RecordApiRequest(ChatSession chat, Message assistantMessage, MessageView view)
+    {
+        chat.TotalApiRequests++;
+        assistantMessage.ApiRequests++;
+        UpdateMessageStats(view);
+        RefreshContextUsage();
+    }
+
+    private void RecordCost(ChatSession chat, Message assistantMessage, MessageView view, decimal? costRub)
+    {
+        if (costRub is not decimal cost) return;
+
+        assistantMessage.CostRub = (assistantMessage.CostRub ?? 0m) + cost;
+        chat.TotalCostRub = (chat.TotalCostRub ?? 0m) + cost;
+        UpdateMessageStats(view);
+        RefreshContextUsage();
+    }
+
+    private void UpdateMessageStats(MessageView view)
+    {
+        if (view.StatsText is null) return;
+        if (view.Message.Role != MessageRole.Assistant)
+        {
+            view.StatsText.IsVisible = false;
+            return;
+        }
+
+        var requests = view.Message.ApiRequests;
+        var costRub = view.Message.CostRub;
+        if (requests <= 0 && costRub is null)
+        {
+            view.StatsText.Text = "";
+            view.StatsText.IsVisible = false;
+            return;
+        }
+
+        var parts = new List<string>();
+        if (requests > 0)
+            parts.Add(Loc.Plural("message.stats.requests", requests));
+        if (costRub is decimal cost)
+            parts.Add(FormatCost(cost));
+
+        view.StatsText.Text = string.Join(" · ", parts);
+        view.StatsText.IsVisible = true;
+
+        var tooltipParts = new List<string>();
+        if (requests > 0)
+            tooltipParts.Add(Loc.F("message.stats.tooltip_requests", requests));
+        if (costRub is decimal tooltipCost)
+        {
+            tooltipParts.Add(CurrentCurrency == CurrencyCode.Rub
+                ? Loc.F("message.stats.tooltip_cost", FormatCost(tooltipCost))
+                : Loc.F(
+                    "message.stats.tooltip_cost_with_base",
+                    FormatCost(tooltipCost),
+                    FormatCostRub(tooltipCost)));
+        }
+
+        ToolTip.SetTip(view.StatsText, string.Join("\n", tooltipParts));
     }
 
     private void OnWindowPointerPressed(object? sender, PointerPressedEventArgs e)
@@ -3257,6 +3395,7 @@ public partial class MainWindow : Window
         MarkdownView? markdown = null;
         ReasoningPanel? reasoning = null;
         StackPanel? blocksPanel = null;
+        TextBlock? statsText = null;
         var content = new StackPanel
         {
             Orientation = Orientation.Vertical
@@ -3275,6 +3414,15 @@ public partial class MainWindow : Window
         }
         else
         {
+            statsText = new TextBlock
+            {
+                FontSize = AppTheme.FontSizeSecondary,
+                Foreground = AppTheme.SecondaryForeground,
+                Margin = new Thickness(0, 0, 0, 4),
+                IsVisible = false
+            };
+            Avalonia.Automation.AutomationProperties.SetAutomationId(statsText, "Message.Stats");
+
             reasoning = new ReasoningPanel();
             if (!string.IsNullOrEmpty(message.Reasoning))
             {
@@ -3291,6 +3439,7 @@ public partial class MainWindow : Window
             };
             markdown = BuildAssistantBlocks(message, blocksPanel);
 
+            content.Children.Add(statsText);
             content.Children.Add(reasoning);
             content.Children.Add(blocksPanel);
         }
@@ -3310,11 +3459,13 @@ public partial class MainWindow : Window
 
         var view = new MessageView(message, bubble, content, textBlock, markdown, reasoning)
         {
-            BlocksPanel = blocksPanel
+            BlocksPanel = blocksPanel,
+            StatsText = statsText
         };
         bubble.ContextMenu = CreateMessageContextMenu(message, view);
         _messages.Children.Add(bubble);
         _messageViews.Add(view);
+        UpdateMessageStats(view);
         if (scrollToEnd)
             _scroll.ScrollToEnd();
         return view;
@@ -3869,6 +4020,8 @@ public partial class MainWindow : Window
         public MarkdownView? Markdown { get; set; }
 
         public ReasoningPanel? Reasoning { get; }
+
+        public TextBlock? StatsText { get; set; }
 
         public List<InlineReasoning> InlineReasonings { get; } = new();
 

@@ -64,13 +64,24 @@ public sealed class ContextUsageIndicator : UserControl
         AutomationProperties.SetAutomationId(this, "Context.Usage");
     }
 
-    public void Update(ContextUsage usage)
+    public void Update(
+        ContextUsage usage,
+        int apiRequests = 0,
+        string? costText = null,
+        string? costBaseRubText = null,
+        string? rateNote = null)
     {
         var ratio = usage.Ratio;
         var percent = usage.Percent;
         var isWarning = ratio >= 0.9;
 
-        _text.Text = Loc.F("context.usage", FormatTokens(usage.UsedTokens), FormatTokens(usage.LimitTokens), percent);
+        var text = Loc.F("context.usage", FormatTokens(usage.UsedTokens), FormatTokens(usage.LimitTokens), percent);
+        if (apiRequests > 0)
+            text += " · " + Loc.Plural("context.requests", apiRequests);
+        if (!string.IsNullOrEmpty(costText))
+            text += " · " + costText;
+
+        _text.Text = text;
         _text.Foreground = isWarning ? AppTheme.ErrorBrush : AppTheme.SecondaryForeground;
 
         _fill.Width = BarWidth * ratio;
@@ -83,6 +94,20 @@ public sealed class ContextUsageIndicator : UserControl
             FormatTokens(usage.MessageTokens),
             FormatTokens(usage.AttachmentTokens),
             usage.LimitTokens);
+
+        if (apiRequests > 0)
+            tooltip += "\n" + Loc.F("context.tooltip.requests", apiRequests);
+
+        if (!string.IsNullOrEmpty(costText))
+        {
+            tooltip += "\n" + (string.IsNullOrEmpty(costBaseRubText)
+                ? Loc.F("context.tooltip.cost", costText)
+                : Loc.F("context.tooltip.cost_with_base", costText, costBaseRubText));
+        }
+
+        if (!string.IsNullOrEmpty(rateNote))
+            tooltip += "\n" + Loc.F("context.tooltip.rate", rateNote);
+
         ToolTip.SetTip(_root, tooltip);
     }
 

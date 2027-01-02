@@ -5,6 +5,7 @@ using System.Text.Json;
 using Yuri.Localization;
 using Yuri.Models;
 using Yuri.Models.Settings;
+using Yuri.Services;
 using Yuri.Services.Agent;
 
 namespace Yuri.Storage;
@@ -58,6 +59,7 @@ public sealed class SettingsStore
     public static void Normalize(AppSettings settings)
     {
         settings.Language = Loc.NormalizeCode(settings.Language);
+        settings.Currency = CurrencySettings.Normalize(settings.Currency);
         settings.Llm ??= new LlmSettings();
         settings.Llm.Models ??= new();
 

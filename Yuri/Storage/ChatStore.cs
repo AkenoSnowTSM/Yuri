@@ -124,6 +124,8 @@ public sealed class ChatStore : IDisposable
             ExtraExcludePatterns = chat.ExtraExcludePatterns.ToList(),
             EnabledSkillIds = chat.EnabledSkillIds?.ToList(),
             EnabledToolIds = chat.EnabledToolIds?.ToList(),
+            TotalApiRequests = chat.TotalApiRequests,
+            TotalCostRub = chat.TotalCostRub,
             Messages = new List<MessageFileDto>()
         };
 
@@ -149,7 +151,9 @@ public sealed class ChatStore : IDisposable
                     : null,
                 ToolSteps = message.ToolSteps.Count > 0
                     ? message.ToolSteps.Select(step => step.Clone()).ToList()
-                    : null
+                    : null,
+                ApiRequests = message.ApiRequests,
+                CostRub = message.CostRub
             };
 
             foreach (var attachment in message.Attachments)
@@ -344,8 +348,16 @@ public sealed class ChatStore : IDisposable
                 Content = source.Content,
                 FinalContent = source.FinalContent,
                 Reasoning = source.Reasoning,
-                ReasoningDurationMs = source.ReasoningDurationMs
+                ReasoningDurationMs = source.ReasoningDurationMs,
+                ApiRequests = source.ApiRequests,
+                CostRub = source.CostRub
             };
+
+            // Ветка получает статистику только скопированных сообщений: счётчики чата
+            // пересчитываются как сумма по сообщениям ветки.
+            branch.TotalApiRequests += source.ApiRequests;
+            if (source.CostRub is decimal sourceCost)
+                branch.TotalCostRub = (branch.TotalCostRub ?? 0m) + sourceCost;
 
             foreach (var attachment in source.Attachments)
             {
@@ -422,7 +434,9 @@ public sealed class ChatStore : IDisposable
                     .Where(pattern => !string.IsNullOrWhiteSpace(pattern))
                     .ToList(),
                 EnabledSkillIds = dto.EnabledSkillIds?.ToList(),
-                EnabledToolIds = dto.EnabledToolIds?.ToList()
+                EnabledToolIds = dto.EnabledToolIds?.ToList(),
+                TotalApiRequests = dto.TotalApiRequests ?? 0,
+                TotalCostRub = dto.TotalCostRub
             };
 
             var baseDirectory = Path.GetDirectoryName(candidate.FilePath) ?? _chatsDirectory;
@@ -437,7 +451,9 @@ public sealed class ChatStore : IDisposable
                     Content = messageDto.Content ?? "",
                     FinalContent = messageDto.FinalContent,
                     Reasoning = messageDto.Reasoning ?? "",
-                    ReasoningDurationMs = messageDto.ReasoningDurationMs
+                    ReasoningDurationMs = messageDto.ReasoningDurationMs,
+                    ApiRequests = messageDto.ApiRequests ?? 0,
+                    CostRub = messageDto.CostRub
                 };
 
                 foreach (var reference in messageDto.References ?? new List<MessageReference>())
@@ -802,6 +818,8 @@ internal sealed class ChatFileDto
     public List<string>? ExtraExcludePatterns { get; set; } = new();
     public List<string>? EnabledSkillIds { get; set; }
     public List<string>? EnabledToolIds { get; set; }
+    public int? TotalApiRequests { get; set; }
+    public decimal? TotalCostRub { get; set; }
     public List<MessageFileDto>? Messages { get; set; } = new();
 }
 
@@ -817,6 +835,8 @@ internal sealed class MessageFileDto
     public List<AttachmentFileDto>? Attachments { get; set; } = new();
     public List<MessageReference>? References { get; set; } = new();
     public List<AgentToolStep>? ToolSteps { get; set; } = new();
+    public int? ApiRequests { get; set; }
+    public decimal? CostRub { get; set; }
 }
 
 internal sealed class AttachmentFileDto
