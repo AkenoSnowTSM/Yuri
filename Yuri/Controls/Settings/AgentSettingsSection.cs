@@ -53,7 +53,9 @@ public class AgentSettingsSection : ISettingsCategory
         (AgentToolNames.FetchUrl, "settings.agent.tool.fetch_url"),
         (AgentToolNames.WebSearch, "settings.agent.tool.web_search"),
         (AgentToolNames.ReadClipboard, "settings.agent.tool.read_clipboard"),
-        (AgentToolNames.WriteClipboard, "settings.agent.tool.write_clipboard")
+        (AgentToolNames.WriteClipboard, "settings.agent.tool.write_clipboard"),
+        (AgentToolNames.ScreenshotWindow, "settings.agent.tool.screenshot_window"),
+        (AgentToolNames.ScreenshotScreen, "settings.agent.tool.screenshot_screen")
     };
 
     private readonly AgentSettings _settings;

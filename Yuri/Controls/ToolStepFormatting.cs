@@ -217,6 +217,8 @@ internal static class ToolStepFormatting
             AgentToolNames.BatchExtractArchive => new[] { "source_dir", "destination" },
             AgentToolNames.ReadClipboard => Array.Empty<string>(),
             AgentToolNames.WriteClipboard => new[] { "text" },
+            AgentToolNames.ScreenshotWindow => new[] { "window", "process" },
+            AgentToolNames.ScreenshotScreen => Array.Empty<string>(),
             _ => new[] { "path", "file", "archive", "image", "destination", "source" }
         };
 
@@ -254,6 +256,7 @@ internal static class ToolStepFormatting
             AgentToolNames.SearchText or AgentToolNames.FindFiles or AgentToolNames.WebSearch => "search",
             AgentToolNames.FetchUrl => "page",
             AgentToolNames.ReadImage => "image",
+            AgentToolNames.ScreenshotWindow or AgentToolNames.ScreenshotScreen => "screenshot",
             AgentToolNames.CreateDirectory or AgentToolNames.BatchCreateDirectories => "folder",
             AgentToolNames.ReadSkill => "skill",
             AgentToolNames.ListArchive or AgentToolNames.ExtractArchive
@@ -268,6 +271,7 @@ internal static class ToolStepFormatting
         {
             AgentToolNames.RunCommand => "tool.group.verb.executed",
             AgentToolNames.ReadFile or AgentToolNames.ReadImage => "tool.group.verb.read",
+            AgentToolNames.ScreenshotWindow or AgentToolNames.ScreenshotScreen => "tool.group.verb.captured",
             AgentToolNames.ListFiles => "tool.group.verb.viewed",
             AgentToolNames.FetchUrl => "tool.group.verb.fetched",
             AgentToolNames.CreateDirectory or AgentToolNames.BatchCreateDirectories => "tool.group.verb.created",

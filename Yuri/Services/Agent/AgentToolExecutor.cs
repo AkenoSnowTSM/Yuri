@@ -263,6 +263,14 @@ public sealed class AgentPreparedCall
     internal List<BatchFileOperationPlan>? BatchFileOperations { get; init; }
     internal bool SkipMissing { get; init; }
     internal FileMutation? Mutation { get; init; }
+    internal IntPtr WindowHandle { get; init; }
+    internal string? WindowTitle { get; init; }
+    internal string? WindowProcessName { get; init; }
+    internal int WindowProcessId { get; init; }
+    internal string? WindowQuery { get; init; }
+    internal string? ProcessQuery { get; init; }
+    internal int MaxImageWidth { get; init; }
+    internal int MaxImageHeight { get; init; }
     public string? SnapshotId { get; set; }
 }
 
@@ -371,6 +379,10 @@ public sealed partial class AgentToolExecutor
     private const int CommandTimeoutSeconds = 60;
     private const int MaxCommandOutputChars = 10000;
     private const int MaxHttpResponseBytes = 2 * 1024 * 1024;
+    public const int MaxScreenshotsPerResponse = 10;
+    private const int MaxScreenshotWidth = 1920;
+    private const int MaxScreenshotHeight = 1080;
+    private const int MinScreenshotDimension = 64;
 
     private static readonly HttpClient SharedHttpClient = CreateHttpClient();
 
@@ -385,6 +397,7 @@ public sealed partial class AgentToolExecutor
     private readonly List<string> _allowedFiles = new();
     private readonly List<string> _includePatterns;
     private readonly List<string> _excludePatterns;
+    private int _screenshotCount;
 
     public AgentToolExecutor(
         AgentSettings settings,
@@ -454,6 +467,8 @@ public sealed partial class AgentToolExecutor
             AgentToolNames.WebSearch => PrepareWebSearch(args),
             AgentToolNames.ReadClipboard => PrepareReadClipboard(),
             AgentToolNames.WriteClipboard => PrepareWriteClipboard(args),
+            AgentToolNames.ScreenshotWindow => PrepareScreenshotWindow(args),
+            AgentToolNames.ScreenshotScreen => PrepareScreenshotScreen(args),
             _ => throw new AgentToolException(Loc.F("exec.5", toolName))
         };
     }
@@ -494,6 +509,8 @@ public sealed partial class AgentToolExecutor
             AgentToolNames.WebSearch => ExecuteWebSearchAsync(prepared, ct).GetAwaiter().GetResult(),
             AgentToolNames.ReadClipboard => ExecuteReadClipboard(),
             AgentToolNames.WriteClipboard => ExecuteWriteClipboard(prepared),
+            AgentToolNames.ScreenshotWindow => ExecuteScreenshotWindow(prepared),
+            AgentToolNames.ScreenshotScreen => ExecuteScreenshotScreen(prepared),
             _ => throw new AgentToolException(Loc.F("exec.5", prepared.ToolName))
         };
 
@@ -801,6 +818,96 @@ public sealed partial class AgentToolExecutor
             CompletedText = Loc.T("exec.60"),
             PreviewText = Loc.F("exec.61", text.Length, preview)
         };
+    }
+
+    private AgentPreparedCall PrepareScreenshotWindow(JsonElement args)
+    {
+        var windowQuery = (GetOptionalString(args, "window", "title", "name") ?? "").Trim();
+        var processQuery = (GetOptionalString(args, "process", "process_name", "app") ?? "").Trim();
+        if (windowQuery.Length == 0 && processQuery.Length == 0)
+            throw new AgentToolException(Loc.T("exec.394"));
+
+        if (!ScreenCaptureService.IsSupported)
+            throw new AgentToolException(Loc.T("exec.393"));
+
+        var match = ResolveWindow(windowQuery, processQuery);
+        if (match.IsMinimized)
+            throw new AgentToolException(Loc.F("exec.397", DescribeWindow(match)));
+
+        var maxWidth = ClampScreenshotDimension(GetOptionalInt(args, "max_width", "width"), MaxScreenshotWidth);
+        var maxHeight = ClampScreenshotDimension(GetOptionalInt(args, "max_height", "height"), MaxScreenshotHeight);
+        var displayTitle = match.Title.Length > 0 ? match.Title : match.ProcessName;
+
+        return new AgentPreparedCall
+        {
+            ToolName = AgentToolNames.ScreenshotWindow,
+            TargetPath = DescribeWindow(match),
+            WindowHandle = match.Handle,
+            WindowTitle = match.Title,
+            WindowProcessName = match.ProcessName,
+            WindowProcessId = match.ProcessId,
+            WindowQuery = windowQuery,
+            ProcessQuery = processQuery,
+            MaxImageWidth = maxWidth,
+            MaxImageHeight = maxHeight,
+            RunningText = Loc.F("exec.398", displayTitle),
+            CompletedText = Loc.F("exec.399", displayTitle),
+            PreviewText = Loc.F("exec.402", displayTitle, match.ProcessName, match.ProcessId, AppPaths.ScreenshotsDirectory)
+        };
+    }
+
+    private AgentPreparedCall PrepareScreenshotScreen(JsonElement args)
+    {
+        if (!ScreenCaptureService.IsSupported)
+            throw new AgentToolException(Loc.T("exec.393"));
+
+        var maxWidth = ClampScreenshotDimension(GetOptionalInt(args, "max_width", "width"), MaxScreenshotWidth);
+        var maxHeight = ClampScreenshotDimension(GetOptionalInt(args, "max_height", "height"), MaxScreenshotHeight);
+
+        return new AgentPreparedCall
+        {
+            ToolName = AgentToolNames.ScreenshotScreen,
+            TargetPath = Loc.T("exec.404"),
+            MaxImageWidth = maxWidth,
+            MaxImageHeight = maxHeight,
+            RunningText = Loc.T("exec.400"),
+            CompletedText = Loc.T("exec.401"),
+            PreviewText = Loc.F("exec.403", AppPaths.ScreenshotsDirectory)
+        };
+    }
+
+    private static WindowMatch ResolveWindow(string windowQuery, string processQuery)
+    {
+        var matches = ScreenCaptureService.FindWindows(windowQuery, processQuery);
+        if (matches.Count > 0)
+            return matches[0];
+
+        throw new AgentToolException(BuildWindowNotFoundError(windowQuery, processQuery));
+    }
+
+    private static string BuildWindowNotFoundError(string windowQuery, string processQuery)
+    {
+        var query = windowQuery.Length > 0 && processQuery.Length > 0
+            ? $"{windowQuery} / {processQuery}"
+            : (windowQuery.Length > 0 ? windowQuery : processQuery);
+        var titles = ScreenCaptureService.GetVisibleWindowTitles(10);
+        if (titles.Count == 0)
+            return Loc.F("exec.396", query);
+
+        return Loc.F("exec.395", query, string.Join("; ", titles));
+    }
+
+    private static string DescribeWindow(WindowMatch match)
+    {
+        if (match.Title.Length == 0)
+            return match.ProcessName;
+        return Loc.F("exec.417", match.Title, match.ProcessName);
+    }
+
+    private static int ClampScreenshotDimension(int? value, int maximum)
+    {
+        if (value is not int requested) return maximum;
+        return Math.Clamp(requested, MinScreenshotDimension, maximum);
     }
 
     private AgentPreparedCall PrepareReadSkill(JsonElement args)
@@ -2259,12 +2366,15 @@ public sealed partial class AgentToolExecutor
     private AgentPreparedCall PrepareReadImage(JsonElement args)
     {
         var target = ResolvePath(GetRequiredString(args, "path", "file", "image"));
-        EnsureAllowedLocation(target);
+        var isScreenshot = ScreenCaptureService.IsScreenshotPath(target);
+        if (!isScreenshot)
+            EnsureAllowedLocation(target);
         if (Directory.Exists(target))
             throw new AgentToolException(Loc.F("exec.70", target));
         if (!File.Exists(target))
             throw new AgentToolException(Loc.F("exec.11", target));
-        EnsureAllowed(target, isFile: true);
+        if (!isScreenshot)
+            EnsureAllowed(target, isFile: true);
 
         if (!AttachmentService.TryGetImageMimeType(target, out var mime))
         {
@@ -2722,6 +2832,88 @@ public sealed partial class AgentToolExecutor
         }
 
         return Loc.F("exec.228", text.Length);
+    }
+
+    private string ExecuteScreenshotWindow(AgentPreparedCall prepared)
+    {
+        if (!ScreenCaptureService.IsSupported)
+            throw new AgentToolException(Loc.T("exec.393"));
+
+        EnsureScreenshotLimit();
+
+        var handle = prepared.WindowHandle;
+        var title = prepared.WindowTitle ?? "";
+        var processName = prepared.WindowProcessName ?? "";
+        var processId = prepared.WindowProcessId;
+        if (!ScreenCaptureService.IsWindowAlive(handle))
+        {
+            var match = ResolveWindow(prepared.WindowQuery ?? "", prepared.ProcessQuery ?? "");
+            handle = match.Handle;
+            title = match.Title;
+            processName = match.ProcessName;
+            processId = match.ProcessId;
+        }
+
+        if (ScreenCaptureService.IsWindowMinimized(handle))
+            throw new AgentToolException(Loc.F("exec.397", Loc.F("exec.417", title, processName)));
+
+        var capture = ScreenCaptureService.CaptureWindow(handle, prepared.MaxImageWidth, prepared.MaxImageHeight);
+        if (!capture.Success)
+            throw new AgentToolException(Loc.F("exec.413", capture.Error ?? ""));
+
+        var path = SaveScreenshot(capture.PngData!, "screenshot-window");
+        var builder = new StringBuilder();
+        builder.AppendLine(Loc.F("exec.406", path));
+        if (title.Length > 0)
+            builder.AppendLine(Loc.F("exec.407", title));
+        builder.AppendLine(Loc.F("exec.408", processName, processId));
+        AppendScreenshotDetails(builder, capture, path);
+        return builder.ToString().TrimEnd();
+    }
+
+    private string ExecuteScreenshotScreen(AgentPreparedCall prepared)
+    {
+        if (!ScreenCaptureService.IsSupported)
+            throw new AgentToolException(Loc.T("exec.393"));
+
+        EnsureScreenshotLimit();
+
+        var capture = ScreenCaptureService.CaptureScreen(prepared.MaxImageWidth, prepared.MaxImageHeight);
+        if (!capture.Success)
+            throw new AgentToolException(Loc.F("exec.414", capture.Error ?? ""));
+
+        var path = SaveScreenshot(capture.PngData!, "screenshot-screen");
+        var builder = new StringBuilder();
+        builder.AppendLine(Loc.F("exec.416", path));
+        AppendScreenshotDetails(builder, capture, path);
+        return builder.ToString().TrimEnd();
+    }
+
+    private void EnsureScreenshotLimit()
+    {
+        if (Interlocked.Increment(ref _screenshotCount) > MaxScreenshotsPerResponse)
+            throw new AgentToolException(Loc.F("exec.405", MaxScreenshotsPerResponse));
+    }
+
+    private static string SaveScreenshot(byte[] pngData, string prefix)
+    {
+        try
+        {
+            return ScreenCaptureService.SaveScreenshot(pngData, prefix);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            throw new AgentToolException(Loc.F("exec.415", ex.Message));
+        }
+    }
+
+    private static void AppendScreenshotDetails(StringBuilder builder, ScreenCaptureResult capture, string path)
+    {
+        builder.AppendLine(Loc.F("exec.409", capture.Width, capture.Height));
+        if (capture.OriginalWidth != capture.Width || capture.OriginalHeight != capture.Height)
+            builder.AppendLine(Loc.F("exec.410", capture.OriginalWidth, capture.OriginalHeight));
+        builder.AppendLine(Loc.F("exec.411", FormatByteSize(capture.PngData!.LongLength)));
+        builder.AppendLine(Loc.F("exec.412", path));
     }
 
     private async Task<string> ExecuteRunCommandAsync(AgentPreparedCall prepared, CancellationToken ct)

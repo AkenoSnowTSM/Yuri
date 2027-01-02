@@ -34,13 +34,14 @@
 ### Agent mode
 
 - **Chat / Agent** toggle per chat — tools and skills are only available in Agent mode.
-- **29 built-in tools** for file operations, directories, archives, terminal, web access and clipboard.
+- **31 built-in tools** for file operations, directories, archives, terminal, web access, clipboard and screenshots.
 - **Batch operations** — up to 500 file/directory operations per call and batch archive extraction up to 200 archives.
 - **Confirmation policies** — Manual (per-tool confirmation, safe reads allowed by default) and Autopilot (everything runs automatically except `run_command` by default).
 - **File change tracking** — snapshots are taken before modifying operations; review the tree of pending changes in the right sidebar and accept or roll back individual files, folders or everything at once.
 - **Per-chat context** — extra directories, files, exclusions, skills and a local tool subset per chat.
 - **Skills** — Markdown instructions the model can load on demand.
 - **Loop protection** — configurable tool-step limit (5–200, default 20) and automatic stop after 3 identical consecutive calls.
+- **Visual verification** — `screenshot_window` and `screenshot_screen` save a PNG of a window or the primary screen to `%TEMP%\Yuri\YuriAI\screenshots` (downscaled to 1920×1080 max, last 20 files kept) and return the path plus metadata; the model then views the image with `read_image`.
 
 ## Screenshots
 
@@ -107,9 +108,10 @@ Tools are grouped by category and can be enabled globally (defaults for new chat
 | Terminal | `run_command` |
 | Web | `fetch_url`, `web_search` |
 | Clipboard | `read_clipboard`, `write_clipboard` |
+| Screenshots | `screenshot_window`, `screenshot_screen` |
 | Skills | `read_skill` |
 
-All file access is restricted to allowed working directories with include/exclude path filters. Archives are protected against Zip Slip, and modifying operations create rollback snapshots.
+All file access is restricted to allowed working directories with include/exclude path filters. Archives are protected against Zip Slip, and modifying operations create rollback snapshots. Screenshot tools only write to `%TEMP%\Yuri\YuriAI\screenshots`, and `read_image` is additionally allowed to read PNG files from that folder.
 
 ## Skills
 
@@ -137,6 +139,7 @@ Agent mode is **not a sandbox**. Tools operate on real files and processes:
 - In Manual mode, read-only tools (including `read_clipboard`, `fetch_url` and `web_search`) run without confirmation by default.
 - In Autopilot mode, file writes, edits, deletions, archives and clipboard writes run automatically by default; only `run_command` asks for confirmation.
 - `fetch_url` can access local and private addresses; `web_search` sends queries to DuckDuckGo.
+- `screenshot_window` and `screenshot_screen` capture real window or screen contents, which may include passwords, chats and other private data. Manual mode asks for confirmation by default; autopilot captures without confirmation but is limited to 10 screenshots per assistant response.
 - The API key and chat history are stored unencrypted in `%APPDATA%\Yuri\YuriAI`.
 
 For unfamiliar projects, keep Manual mode enabled, review diffs before confirming, and keep your project under version control.

@@ -55,6 +55,8 @@ public static class AgentToolNames
     public const string WebSearch = "web_search";
     public const string ReadClipboard = "read_clipboard";
     public const string WriteClipboard = "write_clipboard";
+    public const string ScreenshotWindow = "screenshot_window";
+    public const string ScreenshotScreen = "screenshot_screen";
 
     public static readonly string[] All =
     {
@@ -86,7 +88,9 @@ public static class AgentToolNames
         FetchUrl,
         WebSearch,
         ReadClipboard,
-        WriteClipboard
+        WriteClipboard,
+        ScreenshotWindow,
+        ScreenshotScreen
     };
 
     public static readonly string[] SafeDefault =

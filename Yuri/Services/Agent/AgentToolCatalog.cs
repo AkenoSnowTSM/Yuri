@@ -460,6 +460,33 @@ public static class AgentToolCatalog
               },
               "required": ["text"]
             }
+            """),
+        new(
+            AgentToolNames.ScreenshotWindow,
+            "Снимает указанное окно в PNG и сохраняет файл во временную папку приложения. Возвращает путь к файлу и метаданные (размер изображения, заголовок окна, процесс). Изображение не передаётся модели автоматически — чтобы его увидеть, вызови read_image с полученным путём.",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "window": { "type": "string", "description": "Заголовок окна или имя процесса (можно часть, без учёта регистра), например index.html, Notepad или chrome." },
+                "process": { "type": "string", "description": "Дополнительный фильтр по точному имени процесса, например chrome или msedge.exe." },
+                "max_width": { "type": "integer", "description": "Максимальная ширина изображения (64–1920, по умолчанию 1920)." },
+                "max_height": { "type": "integer", "description": "Максимальная высота изображения (64–1080, по умолчанию 1080)." }
+              },
+              "required": ["window"]
+            }
+            """),
+        new(
+            AgentToolNames.ScreenshotScreen,
+            "Снимает весь основной экран в PNG и сохраняет файл во временную папку приложения. Возвращает путь к файлу и метаданные (размер изображения). Изображение не передаётся модели автоматически — чтобы его увидеть, вызови read_image с полученным путём.",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "max_width": { "type": "integer", "description": "Максимальная ширина изображения (64–1920, по умолчанию 1920)." },
+                "max_height": { "type": "integer", "description": "Максимальная высота изображения (64–1080, по умолчанию 1080)." }
+              }
+            }
             """)
     };
 
@@ -907,6 +934,33 @@ public static class AgentToolCatalog
               },
               "required": ["text"]
             }
+            """),
+        new(
+            AgentToolNames.ScreenshotWindow,
+            "Captures the specified window as PNG and saves the file to the application temp folder. Returns the file path and metadata (image size, window title, process). The image is not attached to the model automatically — call read_image with the returned path to view it.",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "window": { "type": "string", "description": "Window title or process name (a part is enough, case-insensitive), e.g. index.html, Notepad or chrome." },
+                "process": { "type": "string", "description": "Optional exact process name filter, e.g. chrome or msedge.exe." },
+                "max_width": { "type": "integer", "description": "Maximum image width (64–1920, default 1920)." },
+                "max_height": { "type": "integer", "description": "Maximum image height (64–1080, default 1080)." }
+              },
+              "required": ["window"]
+            }
+            """),
+        new(
+            AgentToolNames.ScreenshotScreen,
+            "Captures the whole primary screen as PNG and saves the file to the application temp folder. Returns the file path and metadata (image size). The image is not attached to the model automatically — call read_image with the returned path to view it.",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "max_width": { "type": "integer", "description": "Maximum image width (64–1920, default 1920)." },
+                "max_height": { "type": "integer", "description": "Maximum image height (64–1080, default 1080)." }
+              }
+            }
             """)
     };
 
@@ -961,6 +1015,7 @@ public static class AgentToolCatalog
         new("terminal", "tool.category.terminal", new[] { AgentToolNames.RunCommand }),
         new("web", "tool.category.web", new[] { AgentToolNames.FetchUrl, AgentToolNames.WebSearch }),
         new("clipboard", "tool.category.clipboard", new[] { AgentToolNames.ReadClipboard, AgentToolNames.WriteClipboard }),
+        new("screen", "tool.category.screen", new[] { AgentToolNames.ScreenshotWindow, AgentToolNames.ScreenshotScreen }),
         new("skills", "tool.category.skills", new[] { AgentToolNames.ReadSkill })
     };
 
@@ -972,7 +1027,9 @@ public static class AgentToolCatalog
             AgentToolNames.FetchUrl,
             AgentToolNames.WebSearch,
             AgentToolNames.ReadClipboard,
-            AgentToolNames.WriteClipboard
+            AgentToolNames.WriteClipboard,
+            AgentToolNames.ScreenshotWindow,
+            AgentToolNames.ScreenshotScreen
         };
         return AgentToolNames.All.Where(id => !excluded.Contains(id)).ToList();
     }
@@ -1081,6 +1138,11 @@ public static class AgentToolCatalog
         if (Has(AgentToolNames.WebSearch, AgentToolNames.FetchUrl, AgentToolNames.RunCommand, AgentToolNames.ReadClipboard, AgentToolNames.WriteClipboard))
             Add("- Для документации используй web_search и fetch_url, для команд — run_command, для обмена текстом — read_clipboard и write_clipboard.",
                 "- Use web_search and fetch_url for documentation, run_command for commands, and read_clipboard and write_clipboard for text exchange.");
+        if (Has(AgentToolNames.ScreenshotWindow, AgentToolNames.ScreenshotScreen))
+        {
+            Add($"- Чтобы визуально проверить результат работы (например, как выглядит созданная HTML-страница или GUI-программа), снимай окно через screenshot_window (по части заголовка или имени процесса) или весь экран через screenshot_screen. Инструмент сохраняет PNG во временную папку и возвращает путь и метаданные; изображение не прикладывается автоматически — чтобы его увидеть, вызови read_image с этим путём. За один ответ можно сделать не более {AgentToolExecutor.MaxScreenshotsPerResponse} снимков.",
+                $"- To visually verify the result of your work (for example, how a generated HTML page or GUI app looks), capture a window with screenshot_window (by part of the title or process name) or the whole screen with screenshot_screen. The tool saves a PNG to the temp folder and returns the path and metadata; the image is not attached automatically — call read_image with that path to view it. No more than {AgentToolExecutor.MaxScreenshotsPerResponse} screenshots can be taken per response.");
+        }
         if (enabled is not null)
             Add("- В этом чате доступны только инструменты из переданного списка; не вызывай отключённые инструменты.",
                 "- Only the tools from the provided list are available in this chat; do not call disabled tools.");
@@ -1159,6 +1221,8 @@ public static class AgentPolicy
             AgentToolNames.WebSearch => Loc.T("tool.title.web_search"),
             AgentToolNames.ReadClipboard => Loc.T("tool.title.read_clipboard"),
             AgentToolNames.WriteClipboard => Loc.T("tool.title.write_clipboard"),
+            AgentToolNames.ScreenshotWindow => Loc.T("tool.title.screenshot_window"),
+            AgentToolNames.ScreenshotScreen => Loc.T("tool.title.screenshot_screen"),
             _ => toolName
         };
     }

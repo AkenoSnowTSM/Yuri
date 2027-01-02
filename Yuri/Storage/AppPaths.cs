@@ -25,6 +25,10 @@ public static class AppPaths
 
     public static string LegacySettingsPath => Path.Combine(AppDataDirectory, "settings.json");
 
+    public static string TempDirectory => Path.Combine(Path.GetTempPath(), "Yuri", "YuriAI");
+
+    public static string ScreenshotsDirectory => Path.Combine(TempDirectory, "screenshots");
+
     public static void EnsureDataDirectory()
     {
         Directory.CreateDirectory(DataDirectory);
