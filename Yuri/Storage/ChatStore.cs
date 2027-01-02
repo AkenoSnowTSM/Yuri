@@ -140,6 +140,9 @@ public sealed class ChatStore : IDisposable
                 FinalContent = message.FinalContent,
                 Reasoning = message.Reasoning,
                 ReasoningDurationMs = message.ReasoningDurationMs,
+                ReasoningSegments = message.ReasoningSegments.Count > 0
+                    ? message.ReasoningSegments.Select(segment => segment.Clone()).ToList()
+                    : null,
                 Attachments = new List<AttachmentFileDto>(),
                 References = message.References.Count > 0
                     ? message.References.Select(reference => reference.Clone()).ToList()
@@ -359,6 +362,9 @@ public sealed class ChatStore : IDisposable
             foreach (var reference in source.References)
                 copy.References.Add(reference.Clone());
 
+            foreach (var segment in source.ReasoningSegments)
+                copy.ReasoningSegments.Add(segment.Clone());
+
             foreach (var step in source.ToolSteps)
                 copy.ToolSteps.Add(step.Clone());
 
@@ -438,6 +444,12 @@ public sealed class ChatStore : IDisposable
                 {
                     if (string.IsNullOrWhiteSpace(reference.Path)) continue;
                     message.References.Add(reference.Clone());
+                }
+
+                foreach (var segment in messageDto.ReasoningSegments ?? new List<ReasoningSegment>())
+                {
+                    if (string.IsNullOrWhiteSpace(segment.Text)) continue;
+                    message.ReasoningSegments.Add(segment);
                 }
 
                 foreach (var step in messageDto.ToolSteps ?? new List<AgentToolStep>())
@@ -801,6 +813,7 @@ internal sealed class MessageFileDto
     public string? FinalContent { get; set; }
     public string Reasoning { get; set; } = "";
     public long? ReasoningDurationMs { get; set; }
+    public List<ReasoningSegment>? ReasoningSegments { get; set; }
     public List<AttachmentFileDto>? Attachments { get; set; } = new();
     public List<MessageReference>? References { get; set; } = new();
     public List<AgentToolStep>? ToolSteps { get; set; } = new();

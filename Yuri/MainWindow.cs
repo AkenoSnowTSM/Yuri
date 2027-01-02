@@ -2192,6 +2192,7 @@ public partial class MainWindow : Window
     {
         return string.IsNullOrEmpty(message.Content)
                && string.IsNullOrEmpty(message.Reasoning)
+               && message.ReasoningSegments.Count == 0
                && message.ToolSteps.Count == 0;
     }
 
@@ -2235,23 +2236,54 @@ public partial class MainWindow : Window
             var roundText = new StringBuilder();
             MarkdownView? roundMarkdown = null;
             var contentBeforeRound = assistantMessage.Content.Length;
+            ReasoningPanel? roundReasoning = null;
+            ReasoningSegment? roundReasoningSegment = null;
+            var roundReasoningIsPrimary = false;
 
             await foreach (var chunk in _transport.SendAgentAsync(request, ct))
             {
                 if (!string.IsNullOrEmpty(chunk.Reasoning))
                 {
-                    assistantMessage.Reasoning += chunk.Reasoning;
-                    if (view.Reasoning is not null)
+                    if (roundReasoning is null)
                     {
-                        view.Reasoning.AppendStreaming(chunk.Reasoning);
-                        if (view.Reasoning.IsExpanded)
-                            _scroll.ScrollToEnd();
+                        if (round == 0
+                            && assistantMessage.ToolSteps.Count == 0
+                            && view.Reasoning is not null)
+                        {
+                            roundReasoning = view.Reasoning;
+                            roundReasoningIsPrimary = true;
+                        }
+                        else
+                        {
+                            roundReasoningSegment = new ReasoningSegment { Round = round };
+                            assistantMessage.ReasoningSegments.Add(roundReasoningSegment);
+                            roundReasoning = new ReasoningPanel(ReasoningPanelVariant.Inline);
+                            EnsureBlocksPanel(view).Children.Add(roundReasoning);
+                            view.InlineReasonings.Add(new InlineReasoning(roundReasoningSegment, roundReasoning));
+                        }
                     }
+
+                    if (roundReasoningIsPrimary)
+                        assistantMessage.Reasoning += chunk.Reasoning;
+                    else
+                        roundReasoningSegment!.Text += chunk.Reasoning;
+
+                    roundReasoning.AppendStreaming(chunk.Reasoning);
+                    if (roundReasoning.IsExpanded)
+                        _scroll.ScrollToEnd();
                 }
 
                 if (!string.IsNullOrEmpty(chunk.Content))
                 {
-                    view.Reasoning?.CompleteStreaming();
+                    if (roundReasoning is not null)
+                    {
+                        CompleteRoundReasoning(
+                            assistantMessage,
+                            roundReasoning,
+                            roundReasoningSegment,
+                            roundReasoningIsPrimary);
+                    }
+
                     if (assistantMessage.Content.Length == contentBeforeRound
                         && assistantMessage.Content.Length > 0
                         && !assistantMessage.Content.EndsWith('\n'))
@@ -2294,7 +2326,15 @@ public partial class MainWindow : Window
                 break;
             }
 
-            view.Reasoning?.CompleteStreaming();
+            if (roundReasoning is not null)
+            {
+                CompleteRoundReasoning(
+                    assistantMessage,
+                    roundReasoning,
+                    roundReasoningSegment,
+                    roundReasoningIsPrimary);
+            }
+
             var preamble = roundText.ToString();
             if (string.IsNullOrWhiteSpace(preamble))
             {
@@ -2741,14 +2781,40 @@ public partial class MainWindow : Window
         }
     }
 
+    private static void CompleteRoundReasoning(
+        Message message,
+        ReasoningPanel panel,
+        ReasoningSegment? segment,
+        bool isPrimary)
+    {
+        panel.CompleteStreaming();
+        if (panel.Duration is not TimeSpan duration) return;
+
+        var durationMs = (long)Math.Round(duration.TotalMilliseconds);
+        if (isPrimary)
+            message.ReasoningDurationMs = durationMs;
+        else if (segment is not null)
+            segment.DurationMs = durationMs;
+    }
+
     private static void FinishReasoning(Message message, MessageView view)
     {
         var panel = view.Reasoning;
-        if (panel is null || !panel.HasReasoning) return;
+        if (panel is not null && panel.HasReasoning)
+        {
+            panel.Finish();
+            if (panel.Duration is TimeSpan duration)
+                message.ReasoningDurationMs = (long)Math.Round(duration.TotalMilliseconds);
+        }
 
-        panel.Finish();
-        if (panel.Duration is TimeSpan duration)
-            message.ReasoningDurationMs = (long)Math.Round(duration.TotalMilliseconds);
+        foreach (var inline in view.InlineReasonings)
+        {
+            if (!inline.Panel.HasReasoning) continue;
+
+            inline.Panel.Finish();
+            if (inline.Panel.Duration is TimeSpan duration)
+                inline.Segment.DurationMs = (long)Math.Round(duration.TotalMilliseconds);
+        }
     }
 
     private void RemovePlaceholder(ChatSession chat, Message message, MessageView view)
@@ -3272,24 +3338,43 @@ public partial class MainWindow : Window
         if (view.Markdown is not null)
             return view.Markdown;
 
+        var blocksPanel = EnsureBlocksPanel(view);
+        var markdown = CreateAssistantMarkdownView("", immediate: false);
+        blocksPanel.Children.Add(markdown);
+        view.Markdown = markdown;
+        return markdown;
+    }
+
+    private static StackPanel EnsureBlocksPanel(MessageView view)
+    {
         if (view.BlocksPanel is null)
         {
             view.BlocksPanel = new StackPanel { Orientation = Orientation.Vertical };
             view.Content.Children.Add(view.BlocksPanel);
         }
 
-        var markdown = CreateAssistantMarkdownView("", immediate: false);
-        view.BlocksPanel.Children.Add(markdown);
-        view.Markdown = markdown;
-        return markdown;
+        return view.BlocksPanel;
     }
 
     private static MarkdownView? BuildAssistantBlocks(Message message, StackPanel blocksPanel)
     {
         MarkdownView? lastMarkdown = null;
+        var segmentsByRound = message.ReasoningSegments
+            .Where(segment => !string.IsNullOrWhiteSpace(segment.Text))
+            .GroupBy(segment => segment.Round)
+            .ToDictionary(group => group.Key, group => group.ToList());
+        var stepsByRound = message.ToolSteps
+            .GroupBy(step => step.Round)
+            .ToDictionary(group => group.Key, group => group.ToList());
 
-        if (message.ToolSteps.Count == 0)
+        if (stepsByRound.Count == 0)
         {
+            foreach (var segments in segmentsByRound.Values.OrderBy(segments => segments[0].Round))
+            {
+                foreach (var segment in segments)
+                    blocksPanel.Children.Add(CreateCompletedReasoningPanel(segment));
+            }
+
             if (!string.IsNullOrEmpty(message.Content))
             {
                 lastMarkdown = CreateAssistantMarkdownView(message.Content, immediate: true);
@@ -3303,9 +3388,17 @@ public partial class MainWindow : Window
                           || message.ToolSteps.Any(step => step.ContentBefore is not null);
         var addedText = false;
 
-        foreach (var group in message.ToolSteps.GroupBy(step => step.Round).OrderBy(group => group.Key))
+        foreach (var round in stepsByRound.Keys.Union(segmentsByRound.Keys).OrderBy(key => key))
         {
-            var steps = group.ToList();
+            if (segmentsByRound.TryGetValue(round, out var segments))
+            {
+                foreach (var segment in segments)
+                    blocksPanel.Children.Add(CreateCompletedReasoningPanel(segment));
+            }
+
+            if (!stepsByRound.TryGetValue(round, out var steps))
+                continue;
+
             if (isNewFormat)
             {
                 var preamble = steps.FirstOrDefault(step => step.ContentBefore is not null)?.ContentBefore;
@@ -3353,6 +3446,17 @@ public partial class MainWindow : Window
         }
 
         return lastMarkdown;
+    }
+
+    private static ReasoningPanel CreateCompletedReasoningPanel(ReasoningSegment segment)
+    {
+        var panel = new ReasoningPanel(ReasoningPanelVariant.Inline);
+        panel.SetCompleted(
+            segment.Text,
+            segment.DurationMs is long durationMs
+                ? TimeSpan.FromMilliseconds(durationMs)
+                : null);
+        return panel;
     }
 
     private static SelectableTextBlock CreateUserTextBlock(string text)
@@ -3721,6 +3825,8 @@ public partial class MainWindow : Window
         base.OnKeyDown(e);
     }
 
+    private sealed record InlineReasoning(ReasoningSegment Segment, ReasoningPanel Panel);
+
     private sealed class ReadOnlyToolBatchItem
     {
         public ChatToolCall Call { get; init; } = null!;
@@ -3763,6 +3869,8 @@ public partial class MainWindow : Window
         public MarkdownView? Markdown { get; set; }
 
         public ReasoningPanel? Reasoning { get; }
+
+        public List<InlineReasoning> InlineReasonings { get; } = new();
 
         public StackPanel? BlocksPanel { get; set; }
 

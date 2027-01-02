@@ -14,9 +14,27 @@ public class Message
     public string? FinalContent { get; set; }
     public string Reasoning { get; set; } = "";
     public long? ReasoningDurationMs { get; set; }
+    public List<ReasoningSegment> ReasoningSegments { get; } = new();
     public List<Attachment> Attachments { get; } = new();
     public List<MessageReference> References { get; } = new();
     public List<AgentToolStep> ToolSteps { get; } = new();
+}
+
+public sealed class ReasoningSegment
+{
+    public int Round { get; set; }
+    public string Text { get; set; } = "";
+    public long? DurationMs { get; set; }
+
+    public ReasoningSegment Clone()
+    {
+        return new ReasoningSegment
+        {
+            Round = Round,
+            Text = Text,
+            DurationMs = DurationMs
+        };
+    }
 }
 
 public sealed class MessageReference

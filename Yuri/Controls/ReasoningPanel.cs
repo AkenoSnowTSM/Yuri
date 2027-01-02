@@ -15,6 +15,12 @@ using Yuri.Styles;
 
 namespace Yuri.Controls;
 
+public enum ReasoningPanelVariant
+{
+    Primary,
+    Inline
+}
+
 public sealed class ReasoningPanel : StackPanel
 {
     private static string StreamingTitle => Loc.T("reasoning.streaming");
@@ -27,16 +33,22 @@ public sealed class ReasoningPanel : StackPanel
     private readonly Border _bodyContainer;
     private readonly MarkdownView _bodyView;
     private readonly Stopwatch _stopwatch = new();
+    private readonly bool _isInline;
     private string _reasoningText = "";
     private bool _isStreaming;
     private bool _isHovered;
     private TimeSpan? _duration;
 
-    public ReasoningPanel()
+    public ReasoningPanel() : this(ReasoningPanelVariant.Primary)
     {
+    }
+
+    public ReasoningPanel(ReasoningPanelVariant variant)
+    {
+        _isInline = variant == ReasoningPanelVariant.Inline;
         Orientation = Orientation.Vertical;
         Spacing = 6;
-        Margin = new Thickness(0, 0, 0, 8);
+        Margin = _isInline ? new Thickness(0, 0, 0, 6) : new Thickness(0, 0, 0, 8);
         IsVisible = false;
 
         _headerText = new TextBlock
@@ -50,15 +62,16 @@ public sealed class ReasoningPanel : StackPanel
         _headerButton = new Button
         {
             Content = _headerText,
-            Background = Brushes.Transparent,
-            BorderBrush = Brushes.Transparent,
-            BorderThickness = new Thickness(0),
-            Padding = new Thickness(6, 2),
-            HorizontalAlignment = HorizontalAlignment.Left,
+            Background = _isInline ? AppTheme.InputBackground : Brushes.Transparent,
+            BorderBrush = _isInline ? AppTheme.AccentBrush : Brushes.Transparent,
+            BorderThickness = _isInline ? new Thickness(1) : new Thickness(0),
+            CornerRadius = _isInline ? new CornerRadius(6) : new CornerRadius(0),
+            Padding = _isInline ? new Thickness(8, 3) : new Thickness(6, 2),
+            HorizontalAlignment = _isInline ? HorizontalAlignment.Stretch : HorizontalAlignment.Left,
             HorizontalContentAlignment = HorizontalAlignment.Left,
             Cursor = new Cursor(StandardCursorType.Hand)
         };
-        AutomationProperties.SetAutomationId(_headerButton, "Reasoning.Header");
+        AutomationProperties.SetAutomationId(_headerButton, _isInline ? "Reasoning.Inline.Header" : "Reasoning.Header");
         _headerButton.Click += OnHeaderClicked;
         _headerButton.PointerEntered += (_, _) =>
         {
@@ -76,14 +89,14 @@ public sealed class ReasoningPanel : StackPanel
             AppTheme.FontSizeBody,
             AppTheme.AccentBrush,
             AppTheme.AccentForeground);
-        AutomationProperties.SetAutomationId(_bodyView, "Reasoning.Body");
+        AutomationProperties.SetAutomationId(_bodyView, _isInline ? "Reasoning.Inline.Body" : "Reasoning.Body");
 
         _bodyContainer = new Border
         {
             Child = _bodyView,
             Background = AppTheme.InputBackground,
             BorderBrush = AppTheme.AccentBrush,
-            BorderThickness = new Thickness(2, 0, 0, 0),
+            BorderThickness = _isInline ? new Thickness(1) : new Thickness(2, 0, 0, 0),
             CornerRadius = new CornerRadius(6),
             Padding = new Thickness(8, 6),
             IsVisible = false
@@ -199,8 +212,10 @@ public sealed class ReasoningPanel : StackPanel
         }
         else
         {
-            _headerButton.Background = Brushes.Transparent;
-            _headerText.Foreground = IsExpanded ? AppTheme.AccentBrush : AppTheme.SecondaryForeground;
+            _headerButton.Background = _isInline ? AppTheme.InputBackground : Brushes.Transparent;
+            _headerText.Foreground = _isInline || IsExpanded
+                ? AppTheme.AccentBrush
+                : AppTheme.SecondaryForeground;
         }
     }
 }
